@@ -76,4 +76,30 @@ describe('web sites', () => {
     const taken = listWebSites(SW, SH, []).map((s) => ({ centerX: s.hubX, centerY: s.hubY }));
     expect(findWebSite(800, 480, SW, SH, [], taken)).toBeNull();
   });
+
+  it('drops corners hidden under a maximised window', () => {
+    const maximised = win(1, -8, -8, SW + 16, SH + 16);
+    expect(listWebSites(SW, SH, [maximised]).filter((s) => s.kind === 'screen_corner')).toHaveLength(0);
+  });
+
+  it('rejects a span whose end is covered by a third window, not only its hub', () => {
+    const a = win(1, 100, 100, 200, 600); // right side at x=300
+    const b = win(2, 500, 100, 300, 600); // left side at x=500
+    const spanBetween = (ws: WorldWindow[]) =>
+      listWebSites(SW, SH, ws).some((s) => s.kind === 'gap_span' && s.hubX > 300 && s.hubX < 500 && s.hubY > 150);
+    expect(spanBetween([a, b])).toBe(true);
+    const coversLowerEnd = win(3, 280, 100, 240, 220); // overlaps the gap's lower anchors only
+    expect(spanBetween([a, b, coversLowerEnd])).toBe(false);
+  });
+
+  it('keeps every anchor on screen when windows hang past the screen edge', () => {
+    const tallA = win(1, 100, 500, 300, 900); // top at 1400, far above the 960 px screen
+    const tallB = win(2, 600, 500, 300, 900);
+    for (const site of listWebSites(SW, SH, [tallA, tallB])) {
+      for (const a of site.anchors) {
+        expect(a.y).toBeGreaterThanOrEqual(0);
+        expect(a.y).toBeLessThanOrEqual(SH);
+      }
+    }
+  });
 });

@@ -29,6 +29,7 @@ const MAX_SPAN = 280;
 export const OCCUPIED_RADIUS = 170;
 const MIN_WINDOW_W = 200;
 const MIN_WINDOW_H = 150;
+const SCREEN_PAD = 30;
 
 interface Surface {
   /** 'v' = vertical surface at x = coord spanning y in [from, to]; 'h' = horizontal at y = coord. */
@@ -55,6 +56,32 @@ function anchorOn(surface: Surface, x: number, y: number): WebAnchorInput {
   const w = surface.win;
   if (!w) return { x, y };
   return { x, y, windowId: w.id, winOffsetX: x - w.left, winOffsetY: y - w.bottom };
+}
+
+function insideAnyWindow(
+  x: number,
+  y: number,
+  windows: readonly WorldWindow[],
+  except?: WorldWindow,
+): boolean {
+  return windows.some((w) => w !== except && x > w.left && x < w.right && y > w.bottom && y < w.top);
+}
+
+/**
+ * Silk needs open air and a visible support: every anchor must be on screen and not
+ * covered by a window (other than the window it is glued to).
+ */
+function anchorsClear(
+  anchors: readonly WebAnchorInput[],
+  screenW: number,
+  screenH: number,
+  windows: readonly WorldWindow[],
+): boolean {
+  return anchors.every((a) => {
+    if (a.x < 0 || a.x > screenW || a.y < 0 || a.y > screenH) return false;
+    const owner = a.windowId === undefined ? undefined : windows.find((w) => w.id === a.windowId);
+    return !insideAnyWindow(a.x, a.y, windows, owner);
+  });
 }
 
 function screenCornerSites(screenW: number, screenH: number): WebSite[] {
@@ -97,10 +124,6 @@ function collectSurfaces(screenW: number, screenH: number, windows: readonly Wor
   return surfaces;
 }
 
-function insideAnyWindow(x: number, y: number, windows: readonly WorldWindow[]): boolean {
-  return windows.some((w) => x > w.left && x < w.right && y > w.bottom && y < w.top);
-}
-
 function gapSpanSites(screenW: number, screenH: number, windows: readonly WorldWindow[]): WebSite[] {
   const surfaces = collectSurfaces(screenW, screenH, windows);
   const sites: WebSite[] = [];
@@ -111,8 +134,10 @@ function gapSpanSites(screenW: number, screenH: number, windows: readonly WorldW
       if (a.win && a.win === b.win) continue;
       const gap = b.coord - a.coord;
       if (gap < MIN_GAP || gap > MAX_GAP) continue;
-      const lo = Math.max(a.from, b.from);
-      const hi = Math.min(a.to, b.to);
+      // Only the on-screen part of each surface can hold silk.
+      const limit = a.axis === 'v' ? screenH : screenW;
+      const lo = Math.max(a.from, b.from, SCREEN_PAD);
+      const hi = Math.min(a.to, b.to, limit - SCREEN_PAD);
       if (hi - lo < MIN_OVERLAP) continue;
 
       const span = Math.min(hi - lo, gap * 1.2, MAX_SPAN);
@@ -137,6 +162,7 @@ function gapSpanSites(screenW: number, screenH: number, windows: readonly WorldW
         pt(b, bc, mid),
         pt(b, bc, s1),
       ];
+      if (!anchorsClear(anchors, screenW, screenH, windows)) continue;
       sites.push({ kind: 'gap_span', anchors, hubX, hubY });
     }
   }
@@ -145,8 +171,13 @@ function gapSpanSites(screenW: number, screenH: number, windows: readonly WorldW
 
 /** Every place on the current desktop where a web could physically hang. */
 export function listWebSites(screenW: number, screenH: number, windows: readonly WorldWindow[]): WebSite[] {
-  return [...screenCornerSites(screenW, screenH), ...gapSpanSites(screenW, screenH, windows)];
+  // A corner hidden under a (e.g. maximised) window has no visible support.
+  const corners = screenCornerSites(screenW, screenH).filter((s) => anchorsClear(s.anchors, screenW, screenH, windows));
+  return [...corners, ...gapSpanSites(screenW, screenH, windows)];
 }
+
+/** Hub distance under which a re-surveyed site is considered the same spot as the planned one. */
+export const SAME_SITE_RADIUS = 60;
 
 /**
  * The nearest free web site to (fromX, fromY), or null when every supported spot is

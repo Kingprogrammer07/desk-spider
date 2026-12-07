@@ -460,11 +460,10 @@ async function init(): Promise<void> {
     } else if (action === 'clear_webs') {
       webs.clearAll();
     } else if (action === 'weave_web') {
-      const first = brains.values().next().value;
-      if (first) {
-        // No free supported spot (corner or gap) means nothing to hang silk on: the request is a no-op.
-        first.brain.triggerWeaveWeb(world, webs);
-      }
+      // The first spider without a web of its own goes to the nearest free supported spot.
+      // None free (or every spider already has a web) means nothing happens: a soft pluck says so.
+      const started = [...brains.values()].some((entry) => entry.brain.triggerWeaveWeb(world, webs));
+      if (!started) audio.playSilkPluck(0.5, 0.2);
     } else if (action === 'call_pets') {
       let anyCame = false;
       for (const entry of brains.values()) {

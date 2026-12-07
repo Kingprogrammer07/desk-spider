@@ -276,6 +276,17 @@ export class WebSystem {
     return web;
   }
 
+  /** Drops one web (e.g. an unfinished scaffold its builder abandoned). */
+  removeWeb(id: number): void {
+    const idx = this.webs.findIndex((w) => w.id === id);
+    if (idx >= 0) this.webs.splice(idx, 1);
+  }
+
+  /** True when starting another web would evict the oldest one. */
+  isFull(): boolean {
+    return this.webs.length >= this.maxWebs;
+  }
+
   clearAll(): void {
     this.webs.length = 0;
     this.syncGeometry();

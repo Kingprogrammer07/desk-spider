@@ -17,7 +17,7 @@ import type { Vec3 } from './ikGait';
 import { CALLABLE_TRUST, RIDE_CURSOR_TRUST } from '../shared/trust';
 import type { SpiderRigLike } from './spiderModel';
 import type { SilkWeb, WebSystem } from './webPhysics';
-import { OCCUPIED_RADIUS, findWebSite, type WebSite } from './webSites';
+import { SAME_SITE_RADIUS, findWebSite, listWebSites, type WebSite } from './webSites';
 import type { PeekSpot, WindowLedge, WindowWorld } from './windowWorld';
 
 export type SpiderState =
@@ -73,8 +73,14 @@ export interface SpiderCallbacks {
   onCursorScare?: (petId: string) => void;
 }
 
+/** Close enough to a weave site's first anchor to start spinning (spiders keep a 24 px screen margin). */
+const WEAVE_ARRIVE_RADIUS = 36;
+/** A site the spider failed to reach is avoided for this long. */
+const FAILED_SITE_MEMORY_SEC = 120;
+
 interface WeaveTask {
   web: SilkWeb;
+  system: WebSystem;
   steps: Array<{
     x: number;
     y: number;
@@ -148,6 +154,10 @@ export class SpiderBrain {
   /** How long a bonded spider has sat next to a resting cursor (it climbs on after a moment). */
   private cursorRestSec = 0;
   private rideCooldownSec = 0;
+  /** Weave sites the spider could not reach recently (hub + when to forget it). */
+  private failedWeaveSites: Array<{ x: number; y: number; untilSec: number }> = [];
+  /** Local hour of day; injectable so tests do not depend on the wall clock. */
+  hourOfDay: () => number = () => new Date().getHours();
 
   private readonly wrapDuration = 2.4;
   private readonly feedDuration = 4.2;
@@ -191,7 +201,13 @@ export class SpiderBrain {
     if (next !== 'RAPPEL' && next !== 'POUNCE') {
       this.rappelAnchor = null;
     }
-    if (next !== 'WEAVE_WEB') {
+    if (next !== 'WEAVE_WEB' && this.weaveTask) {
+      // Interrupted before the frame held: the scaffold is useless and would block the site forever.
+      const task = this.weaveTask;
+      if (task.web.strands.reduce((n, st) => n + (st.broken ? 0 : 1), 0) < 6) {
+        task.system.removeWeb(task.web.id);
+        if (this.ownWebId === task.web.id) this.ownWebId = null;
+      }
       this.weaveTask = null;
     }
     if (next === 'MOLT') {
@@ -243,16 +259,31 @@ export class SpiderBrain {
    * there to spin. Returns false when no free spot exists: silk is never strung in open air.
    */
   triggerWeaveWeb(world: WindowWorld, webs: WebSystem): boolean {
-    const site = findWebSite(this.pos.x, this.pos.y, world.screenW, world.screenH, world.windows, webs.webs);
+    // One web per spider, and never evict someone else's web to make room.
+    if (this.hasIntactOwnWeb(webs) || webs.isFull()) return false;
+    const site = findWebSite(
+      this.pos.x,
+      this.pos.y,
+      world.screenW,
+      world.screenH,
+      world.windows,
+      this.blockedWebSpots(webs),
+    );
     if (!site) return false;
     const start = site.anchors[0];
-    if (Math.hypot(start.x - this.pos.x, start.y - this.pos.y) < 40) {
+    if (Math.hypot(start.x - this.pos.x, start.y - this.pos.y) < WEAVE_ARRIVE_RADIUS) {
       return this.startWeaving(site, webs);
     }
     this.transitionTo('WANDER', 14.0);
     this.targetPos = { x: start.x, y: start.y, z: 0 };
     this.pendingWeaveSite = site;
     return true;
+  }
+
+  /** Existing webs plus sites this spider recently failed to reach. */
+  private blockedWebSpots(webs: WebSystem): Array<{ centerX: number; centerY: number }> {
+    this.failedWeaveSites = this.failedWeaveSites.filter((f) => f.untilSec > this.timeSec);
+    return [...webs.webs, ...this.failedWeaveSites.map((f) => ({ centerX: f.x, centerY: f.y }))];
   }
 
   hasIntactOwnWeb(webs: WebSystem): boolean {
@@ -267,6 +298,9 @@ export class SpiderBrain {
     const web = webs.beginProgressiveWeb(anchors, rings);
     if (!web) return false;
     this.ownWebId = web.id;
+    this.failedWeaveSites = this.failedWeaveSites.filter(
+      (f) => Math.hypot(f.x - site.hubX, f.y - site.hubY) > SAME_SITE_RADIUS,
+    );
 
     const steps: WeaveTask['steps'] = [];
     const hub = web.nodes[web.hubIndex];
@@ -304,6 +338,7 @@ export class SpiderBrain {
     this.transitionTo('WEAVE_WEB', 16.0);
     this.weaveTask = {
       web,
+      system: webs,
       steps,
       stepIdx: 0,
       lastAnchor: { x: this.pos.x, y: this.pos.y, z: 2 },
@@ -550,15 +585,26 @@ export class SpiderBrain {
         this.pos.z += (0 - this.pos.z) * 0.2;
         this.steerToward(this.targetPos.x, this.targetPos.y, desiredSpeed, safeDt);
         const rem = Math.hypot(this.targetPos.x - this.pos.x, this.targetPos.y - this.pos.y);
-        if (this.pendingWeaveSite && rem < 24) {
-          // Windows may have moved on the way: re-survey, and only spin if the spot still holds silk.
+        if (this.pendingWeaveSite && rem < WEAVE_ARRIVE_RADIUS) {
+          // Windows may have moved on the way: re-survey and spin only if the planned spot still holds silk.
           const planned = this.pendingWeaveSite;
-          const site = findWebSite(this.pos.x, this.pos.y, world.screenW, world.screenH, world.windows, webs.webs);
-          if (site && Math.hypot(site.hubX - planned.hubX, site.hubY - planned.hubY) < OCCUPIED_RADIUS) {
+          const blocked = this.blockedWebSpots(webs);
+          const site = listWebSites(world.screenW, world.screenH, world.windows).find(
+            (s) =>
+              s.kind === planned.kind &&
+              Math.hypot(s.hubX - planned.hubX, s.hubY - planned.hubY) < SAME_SITE_RADIUS &&
+              !blocked.some((b) => Math.hypot(b.centerX - s.hubX, b.centerY - s.hubY) < SAME_SITE_RADIUS),
+          );
+          if (site) {
             this.startWeaving(site, webs);
           } else {
             this.transitionTo('IDLE_BREATHE', 1.2);
           }
+        } else if (this.pendingWeaveSite && this.stateTimer <= 0) {
+          // Could not get there (off-screen, blocked): remember it so the next attempt picks elsewhere.
+          const failed = this.pendingWeaveSite;
+          this.failedWeaveSites.push({ x: failed.hubX, y: failed.hubY, untilSec: this.timeSec + FAILED_SITE_MEMORY_SEC });
+          this.chooseNextActivity(world, webs, cursor, config, eggs);
         } else if (rem < 20 || this.stateTimer <= 0) {
           this.chooseNextActivity(world, webs, cursor, config, eggs);
         }
@@ -1187,14 +1233,15 @@ export class SpiderBrain {
 
     const ownWeb = this.hasIntactOwnWeb(webs) ? webs.webs.find((w) => w.id === this.ownWebId) : undefined;
     if (ownWeb) {
-      // Sit-and-wait predator: return to the hub of its own web and wait there for prey.
-      const toHub = Math.hypot(ownWeb.centerX - this.pos.x, ownWeb.centerY - this.pos.y);
+      // Sit-and-wait predator: return to the hub of its own web and mostly stay there.
+      const hub = ownWeb.nodes[ownWeb.hubIndex];
+      const toHub = Math.hypot(hub.x - this.pos.x, hub.y - this.pos.y);
       if (toHub > 30 && r < 0.35 * this.spec.webAffinity + 0.1) {
-        this.targetPos = { x: ownWeb.centerX, y: ownWeb.centerY, z: 0 };
+        this.targetPos = { x: hub.x, y: hub.y, z: 0 };
         this.transitionTo('WANDER', 8.0);
         return;
       }
-      if (toHub <= 30 && r < 0.55) {
+      if (toHub <= 30 && this.rand() < 0.45 + this.spec.webAffinity * 0.4) {
         this.transitionTo('IDLE_BREATHE', 3.0 + this.rand() * 3.0);
         return;
       }
@@ -1203,7 +1250,7 @@ export class SpiderBrain {
     // Juvenile and above spin a web only when they have none, mostly at dusk/night and when hungry
     if (stage !== 'spiderling' && config.webWeaving && !ownWeb && webs.webs.length < Math.max(1, Math.round(config.webDensity * 4))) {
       const hungerDrive = 1.3 - this.fullness;
-      const timeDrive = isWeavingHour(new Date().getHours()) ? 1.5 : 0.6;
+      const timeDrive = isWeavingHour(this.hourOfDay()) ? 1.5 : 0.6;
       const weaveChance = Math.min(0.32, this.spec.webAffinity * 0.35 * hungerDrive * timeDrive);
       if (r >= 0.4 && r < 0.4 + weaveChance && this.triggerWeaveWeb(world, webs)) {
         return;

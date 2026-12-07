@@ -425,4 +425,43 @@ describe('Biological Spider AI State Machine', () => {
     expect(onCursorScare).toHaveBeenCalledTimes(1);
     rig.dispose();
   });
+
+  it('removes an interrupted, unfinished scaffold so the spot is free again', () => {
+    const spec = getSpeciesSpec('black_widow');
+    const rig = new SpiderRig(spec, { x: 120, y: 860, z: 0 }, 0);
+    const brain = new SpiderBrain(defaultPet(), spec, rig, { x: 120, y: 860, z: 0 }, 5);
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+
+    brain.triggerWeaveWeb(world, webs);
+    for (let i = 0; i < 200 && brain.state !== 'WEAVE_WEB'; i++) {
+      brain.update(0.03, world, webs, { x: 1500, y: 200, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+    }
+    expect(brain.state).toBe('WEAVE_WEB');
+    expect(webs.webs).toHaveLength(1);
+    brain.triggerManualMolt(); // interrupts before the frame holds 6 strands
+    expect(webs.webs).toHaveLength(0);
+    expect(brain.hasIntactOwnWeb(webs)).toBe(false);
+    rig.dispose();
+  });
+
+  it('will not start a second web while it owns an intact one', () => {
+    const spec = getSpeciesSpec('black_widow');
+    const rig = new SpiderRig(spec, { x: 120, y: 860, z: 0 }, 0);
+    const brain = new SpiderBrain(defaultPet(), spec, rig, { x: 120, y: 860, z: 0 }, 5);
+    brain.hourOfDay = () => 22;
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+
+    brain.triggerWeaveWeb(world, webs);
+    for (let i = 0; i < 600; i++) {
+      brain.update(0.03, world, webs, { x: 1500, y: 200, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+    }
+    expect(brain.hasIntactOwnWeb(webs)).toBe(true);
+    expect(brain.triggerWeaveWeb(world, webs)).toBe(false);
+    expect(webs.webs).toHaveLength(1);
+    rig.dispose();
+  });
 });
