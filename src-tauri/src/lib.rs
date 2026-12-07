@@ -1,3 +1,4 @@
+pub mod album;
 pub mod journal;
 pub mod overlay;
 pub mod personality;
@@ -62,6 +63,48 @@ fn save_config_cmd(
     let _ = app.emit_to("overlay", "config-updated", &clean);
     let _ = app.emit_to("control", "config-updated", &clean);
     Ok(clean)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AlbumInfo {
+    photo_count: usize,
+}
+
+/// Saves a Terrarium studio portrait (PNG bytes of the 3D preview canvas only).
+#[tauri::command]
+fn save_album_photo(state: State<'_, SettingsState>, pet_id: String, png: Vec<u8>) -> Result<AlbumInfo, String> {
+    let pet_name = {
+        let cfg = state.config.lock().unwrap();
+        cfg.pets
+            .iter()
+            .find(|p| p.id == pet_id)
+            .map(|p| p.name.clone())
+            .ok_or_else(|| "O‘rgimchak topilmadi.".to_string())?
+    };
+    let dir = album::album_dir(&state.path);
+    album::save_photo(&dir, &pet_name, &current_local_ymd(), &png)?;
+    Ok(AlbumInfo {
+        photo_count: album::count_photos(&dir),
+    })
+}
+
+#[tauri::command]
+fn album_info(state: State<'_, SettingsState>) -> AlbumInfo {
+    AlbumInfo {
+        photo_count: album::count_photos(&album::album_dir(&state.path)),
+    }
+}
+
+#[tauri::command]
+fn open_album_folder(state: State<'_, SettingsState>) -> Result<(), String> {
+    let dir = album::album_dir(&state.path);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Albom papkasini yaratib bo‘lmadi: {e}"))?;
+    std::process::Command::new("explorer")
+        .arg(&dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Albomni ochib bo‘lmadi: {e}"))
 }
 
 #[tauri::command]
@@ -400,6 +443,9 @@ pub fn run() {
             dispatch_overlay_action,
             record_pet_feed,
             record_care_action,
+            save_album_photo,
+            album_info,
+            open_album_folder,
             lay_egg_sac_cmd,
             warm_egg_sac_cmd,
             hatch_egg_sac_cmd,

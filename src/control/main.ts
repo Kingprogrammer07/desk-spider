@@ -12,6 +12,8 @@ import type {
 } from '../shared/types';
 import { TRUST_TIER_LABELS, trustTier } from '../shared/trust';
 import { renderLifeStory } from './lifeStory';
+import { buildFamilyForest, renderFamilyForest } from './familyTree';
+import { renderCredits } from './credits';
 import { PreviewStudio } from './preview3d';
 
 const appEl = document.getElementById('app')!;
@@ -23,6 +25,8 @@ let overlayHidden = false;
 let studio: PreviewStudio | null = null;
 let saveTimer: number | null = null;
 let uiNotice = '';
+let albumCount = 0;
+let photoBusy = false;
 
 const SWATCHES = ['#d97706', '#10b981', '#dc2626', '#cbd5e1', '#b45309'];
 
@@ -90,6 +94,10 @@ function render(): void {
             <div class="pet-meta-row">
               <h2 id="preview-name"></h2>
               <span id="preview-sci" class="sci-name"></span>
+            </div>
+            <div class="photo-row">
+              <button id="btn-photo" type="button">Surat olish</button>
+              <button id="btn-album" type="button">Albom (<span id="album-count">0</span>)</button>
             </div>
             <div class="stage-strip">
               <span id="badge-stage" class="badge-chip"></span>
@@ -198,6 +206,11 @@ function render(): void {
           </div>
 
           <div class="card">
+            <h3 class="section-title">Oila Daraxti</h3>
+            <div id="family-tree"></div>
+          </div>
+
+          <div class="card">
             <h3 class="section-title">Tuxum Xaltalari va Nasl</h3>
             <div id="eggs-panel"></div>
           </div>
@@ -229,6 +242,11 @@ function render(): void {
             <div class="toggle-list" id="toggles-list"></div>
           </div>
 
+          <div class="card">
+            <h3 class="section-title">3D Model Mualliflari</h3>
+            <div id="credits"></div>
+          </div>
+
           <div class="hotkey-bar">
             <span><span class="kbd">Ctrl+Alt+O</span> Terrarium</span>
             <span><span class="kbd">Ctrl+Alt+P</span> Erkalash</span>
@@ -244,6 +262,7 @@ function render(): void {
 
     studio = new PreviewStudio(document.getElementById('preview-stage')!);
     wireStaticEvents();
+    renderCredits(document.getElementById('credits')!);
   }
 
   // Update dynamic values
@@ -302,6 +321,9 @@ function render(): void {
   document.getElementById('stat-bugs')!.textContent = String(pet.bugsEaten);
   document.getElementById('stat-molts')!.textContent = `${pet.moltsCount} / ${pet.ageDays}k`;
   document.getElementById('pet-count')!.textContent = String(config.pets.length);
+
+  renderFamilyForest(document.getElementById('family-tree')!, buildFamilyForest(config.pets), pet.id);
+  document.getElementById('album-count')!.textContent = String(albumCount);
 
   renderLifeStory(
     document.getElementById('trait-chips')!,
@@ -512,7 +534,7 @@ function renderToggles(): void {
     {
       key: 'focusMode',
       title: 'Fokus rejimi',
-      desc: 'Siz faol yozayotganingizda o‘rgimchaklar chetga chiqib, tinch o‘tiradi',
+      desc: 'Faol yozayotganingizda chetga chiqib, tinch o‘tiradi',
       badge: 'Matn yozilmaydi',
     },
     {
@@ -567,6 +589,34 @@ function wireStaticEvents(): void {
     const next: InteractiveMode = interactiveMode === 'pet' ? 'passive' : 'pet';
     void invoke('set_interactive_mode', { mode: next });
   };
+  const photoBtn = document.getElementById('btn-photo') as HTMLButtonElement;
+  photoBtn.onclick = async () => {
+    if (!studio || photoBusy) return; // double-click guard
+    photoBusy = true;
+    photoBtn.disabled = true;
+    try {
+      const png = await studio.capturePng();
+      const info = await invoke<{ photoCount: number }>('save_album_photo', {
+        petId: selectedPetId,
+        png: Array.from(png),
+      });
+      albumCount = info.photoCount;
+      uiNotice = 'Surat albomga saqlandi.';
+    } catch (e) {
+      uiNotice = `Suratni saqlab bo‘lmadi: ${String(e)}`;
+    } finally {
+      photoBusy = false;
+      photoBtn.disabled = false;
+      render();
+    }
+  };
+  document.getElementById('btn-album')!.onclick = () => {
+    void invoke('open_album_folder').catch((e) => {
+      uiNotice = String(e);
+      render();
+    });
+  };
+
   document.getElementById('btn-lay-egg')!.onclick = () => {
     void invoke('lay_egg_sac_cmd', {
       petId: selectedPetId,
@@ -713,6 +763,7 @@ function wireStaticEvents(): void {
 
 async function boot(): Promise<void> {
   config = await invoke<AppConfig>('get_config');
+  albumCount = (await invoke<{ photoCount: number }>('album_info')).photoCount;
   interactiveMode = await invoke<InteractiveMode>('get_interactive_mode');
   overlayHidden = await invoke<boolean>('is_overlay_hidden');
   render();

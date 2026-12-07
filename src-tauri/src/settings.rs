@@ -170,6 +170,9 @@ pub struct PetProfile {
     pub generation: u32,
     #[serde(default)]
     pub parent_name: Option<String>,
+    /// Mother's pet id, for the family tree (None for founders and older configs).
+    #[serde(default)]
+    pub parent_id: Option<String>,
     #[serde(default = "default_one_u32")]
     pub age_days: u32,
     #[serde(default = "default_one_u32")]
@@ -234,6 +237,7 @@ impl Default for PetProfile {
             energy: 88.0,
             generation: 1,
             parent_name: None,
+            parent_id: None,
             age_days: 1,
             care_streak_days: 1,
             last_active_date: today.clone(),
@@ -728,6 +732,7 @@ pub fn hatch_egg_sac(
         energy: 95.0,
         generation: egg.generation,
         parent_name: Some(egg.mother_name),
+        parent_id: Some(egg.mother_pet_id),
         age_days: 1,
         care_streak_days: 1,
         last_active_date: today_ymd.to_string(),
@@ -798,6 +803,7 @@ mod tests {
         let traits = child.personality.expect("child traits");
         assert!(traits.boldness > 0.5, "inherits the mother's boldness");
         assert_eq!(child.journal[0].kind, JournalKind::Hatched);
+        assert_eq!(child.parent_id.as_deref(), Some(mother_id.as_str()));
         assert_eq!(child.journal[0].value, child.generation);
     }
 

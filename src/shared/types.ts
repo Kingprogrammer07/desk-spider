@@ -78,6 +78,8 @@ export interface PetProfile {
   energy: number;
   generation: number;
   parentName?: string | null;
+  /** Mother's pet id (family tree); null for founders and older configs. */
+  parentId?: string | null;
   ageDays: number;
   careStreakDays: number;
   lastActiveDate: string;

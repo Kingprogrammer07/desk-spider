@@ -153,6 +153,23 @@ export class PreviewStudio {
     this.renderer.render(this.scene, this.camera);
   };
 
+  /**
+   * PNG portrait of the spider as currently posed in the studio. Renders a fresh frame
+   * and reads it back in the same task, so no preserveDrawingBuffer is needed.
+   */
+  capturePng(): Promise<Uint8Array> {
+    this.renderer.render(this.scene, this.camera);
+    return new Promise((resolve, reject) => {
+      this.renderer.domElement.toBlob((blob) => {
+        if (!blob) {
+          reject(new Error('canvas_capture_failed'));
+          return;
+        }
+        blob.arrayBuffer().then((buf) => resolve(new Uint8Array(buf)), reject);
+      }, 'image/png');
+    });
+  }
+
   dispose(): void {
     cancelAnimationFrame(this.animId);
     this.rig?.dispose();
