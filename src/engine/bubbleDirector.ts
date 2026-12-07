@@ -42,6 +42,8 @@ const DEFER_LIMIT = 120;
 export interface BubbleRequest {
   petId: string;
   event: BubbleEvent;
+  /** The line itself, composed when the event happened (kept for deferred milestones). */
+  text?: string;
 }
 
 interface Pending extends BubbleRequest {
@@ -91,6 +93,6 @@ export class BubbleDirector {
     this.lastByKind.set(kindKey, nowSec);
     this.lastBySpider.set(req.petId, nowSec);
     this.lastAny = nowSec;
-    return { petId: req.petId, event: req.event };
+    return req.text === undefined ? { petId: req.petId, event: req.event } : { ...req };
   }
 }

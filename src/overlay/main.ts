@@ -29,14 +29,14 @@ import { UserActivityTracker } from '../engine/userActivity';
 import { BubbleDirector, type BubbleEvent } from '../engine/bubbleDirector';
 import { FOCUS_THRESHOLD } from '../engine/activityPlanner';
 import { SpeechBubbles } from './speechBubbles';
+import { bubbleText, type BubbleContext } from './bubbleText';
 import { findClashes, type TerritorySpider } from '../engine/territory';
 import { AssistantTimers, parseAssistantCommand, type AssistantEvent } from '../engine/assistantTimers';
 import { emitTo } from '@tauri-apps/api/event';
-import { allFacts } from '../shared/science';
-import { trustTier, trustTierLabel } from '../shared/trust';
+import { trustTier } from '../shared/trust';
 import type { SpiderSpeciesId } from '../shared/types';
 import { logWarn } from '../shared/log';
-import { getLang, setLang, t } from '../shared/i18n';
+import { setLang, t } from '../shared/i18n';
 import { SilkDraglinePool, WebSystem } from '../engine/webPhysics';
 import { WindowWorld } from '../engine/windowWorld';
 import type { CareActionKind } from '../shared/types';
@@ -130,42 +130,6 @@ function announceAssistantEvent(ev: AssistantEvent, nowMs: number): void {
   showBubbleText(petId, text, nowMs);
 }
 
-function bubbleText(event: BubbleEvent, pet: PetProfile): string {
-  switch (event) {
-    case 'level_up':
-      return t('bubble.levelUp', { lvl: pet.level });
-    case 'trust_up':
-      return t('bubble.trustUp', { tier: trustTierLabel(trustTier(pet.trust)) });
-    case 'hungry':
-      return t('bubble.hungry');
-    case 'welcome_back':
-      return t('bubble.welcome');
-    case 'yum':
-      return t('bubble.yum');
-    case 'called':
-      return t('bubble.called');
-    case 'ride':
-      return t('bubble.ride');
-    case 'scared':
-      return t('bubble.scared');
-    case 'territory_win':
-      return t('bubble.territoryWin');
-    case 'territory_yield':
-      return t('bubble.territoryYield');
-    case 'fact': {
-      const facts = allFacts(getLang());
-      const fact = facts[Math.floor(Math.random() * facts.length)];
-      return t('bubble.fact', { fact: fact ? fact.text : '' });
-    }
-  }
-}
-
-function showBubble(petId: string, event: BubbleEvent, nowMs: number): void {
-  const entry = brains.get(petId);
-  if (!entry) return;
-  showBubbleText(petId, bubbleText(event, entry.brain.pet), nowMs);
-}
-
 function showBubbleText(petId: string, text: string, nowMs: number): void {
   const entry = brains.get(petId);
   if (!entry) return;
@@ -180,12 +144,13 @@ function isUserFocused(): boolean {
 }
 
 /** Asks the director whether `petId` may speak now; renders the bubble if so. */
-function say(petId: string, event: BubbleEvent): void {
+function say(petId: string, event: BubbleEvent, ctx: BubbleContext = {}): void {
   if (!config.speechBubbles) return;
+  const pet = brains.get(petId)?.brain.pet;
+  if (!pet) return;
   const nowMs = performance.now();
-  const focused = isUserFocused();
-  const ok = bubbleDirector.offer({ petId, event }, nowMs / 1000, focused);
-  if (ok) showBubble(ok.petId, ok.event, nowMs);
+  const ok = bubbleDirector.offer({ petId, event, text: bubbleText(event, pet, ctx) }, nowMs / 1000, isUserFocused());
+  if (ok) showBubbleText(ok.petId, ok.text ?? '', nowMs);
 }
 
 /** Minimum gap between rewarded/penalised relationship events per spider, so none can be farmed. */
@@ -755,7 +720,7 @@ async function init(): Promise<void> {
       }
       if (config.speechBubbles) {
         const deferred = bubbleDirector.flush(nowSec, focusedNow);
-        if (deferred) showBubble(deferred.petId, deferred.event, nowMs);
+        if (deferred?.text) showBubbleText(deferred.petId, deferred.text, nowMs);
         // Welcome back after 5+ minutes away: the trusting spider nearest the cursor speaks.
         if (lastIdleSec >= 300 && userActivity.idleSec < 2) {
           let nearest: string | null = null;
@@ -823,7 +788,7 @@ async function init(): Promise<void> {
             onStep: (x, _y, spd) => audio.playStep(x / screenW, spd),
             onSilkPluck: (x, _y, str) => audio.playSilkPluck(x / screenW, str),
             onFeedBug: (pid, bugId, bx) => {
-              say(pid, 'yum');
+              say(pid, 'yum', { preyKind: insects.bugs.find((b) => b.id === bugId)?.kind });
               audio.playCrunch(bx / screenW);
               const bug = insects.bugs.find((b) => b.id === bugId);
               const xp = bug ? bug.xpValue : 2;
