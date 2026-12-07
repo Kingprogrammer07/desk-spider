@@ -20,6 +20,45 @@ pub struct ScreenFlashPayload {
     pub y: f64,
 }
 
+/// Where the text cursor (caret) of the focused app is, in logical overlay pixels
+/// (top-down, like the cursor). Only this rectangle is read: never the text, the window
+/// title or any content.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaretRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// Largest caret accepted: anything bigger is not a text cursor (some apps report a
+/// whole-control rectangle).
+const MAX_CARET_W: i32 = 400;
+const MAX_CARET_H: i32 = 200;
+
+/// Converts a caret rectangle in physical screen pixels to overlay coordinates; `None`
+/// for empty, implausibly large, or off-desktop rectangles.
+pub fn caret_from_screen_rect(left: i32, top: i32, right: i32, bottom: i32, bounds: VirtualBounds) -> Option<CaretRect> {
+    let (w, h) = (right - left, bottom - top);
+    if w < 0 || h <= 0 || w > MAX_CARET_W || h > MAX_CARET_H {
+        return None;
+    }
+    let inside_x = left >= bounds.phys_x && right <= bounds.phys_x + bounds.phys_w;
+    let inside_y = top >= bounds.phys_y && bottom <= bounds.phys_y + bounds.phys_h;
+    if !inside_x || !inside_y {
+        return None;
+    }
+    let (x0, y0) = transform_physical_to_logical(left, top, bounds.phys_x, bounds.phys_y, bounds.scale_factor);
+    let (x1, y1) = transform_physical_to_logical(right, bottom, bounds.phys_x, bounds.phys_y, bounds.scale_factor);
+    Some(CaretRect {
+        x: x0,
+        y: y0,
+        w: (x1 - x0).max(1.0),
+        h: y1 - y0,
+    })
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopSnapshot {
@@ -34,6 +73,8 @@ pub struct DesktopSnapshot {
     pub screen_w: f64,
     pub screen_h: f64,
     pub windows: Vec<DesktopWindow>,
+    /// Text cursor of the focused app (not ours), when it shows one.
+    pub caret: Option<CaretRect>,
     pub timestamp_ms: u64,
 }
 
@@ -320,6 +361,12 @@ pub fn sample_desktop_snapshot(
             }
         }
         let fullscreen_active = is_fullscreen_state(quns_fs, fg_rect_opt, mon_rect, fg_is_shell);
+        // fg_rect_opt is only set for another process's window: never track our own caret.
+        let caret = if fg_rect_opt.is_some() && !fg_is_shell {
+            read_text_caret(fg_hwnd, bounds)
+        } else {
+            None
+        };
 
         struct EnumCtx {
             self_pid: u32,
@@ -445,8 +492,43 @@ pub fn sample_desktop_snapshot(
             screen_w: bounds.logical_w,
             screen_h: bounds.logical_h,
             windows: ctx.windows,
+            caret,
             timestamp_ms: now_ms,
         }
+    }
+}
+
+/// The focused app's text caret, via GetGUIThreadInfo (the same system caret screen
+/// magnifiers follow; Win32 edits, Chromium/Edge/Electron and most editors set it).
+#[cfg(windows)]
+fn read_text_caret(fg_hwnd: windows::Win32::Foundation::HWND, bounds: VirtualBounds) -> Option<CaretRect> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO};
+
+    // SAFETY: plain Win32 queries on a window handle; GUITHREADINFO is sized as required.
+    unsafe {
+        let thread = GetWindowThreadProcessId(fg_hwnd, None);
+        if thread == 0 {
+            return None;
+        }
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        GetGUIThreadInfo(thread, &mut info).ok()?;
+        if info.hwndCaret.0.is_null() {
+            return None;
+        }
+        let r = info.rcCaret;
+        let mut top_left = POINT { x: r.left, y: r.top };
+        let mut bottom_right = POINT { x: r.right, y: r.bottom };
+        if !ClientToScreen(info.hwndCaret, &mut top_left).as_bool()
+            || !ClientToScreen(info.hwndCaret, &mut bottom_right).as_bool()
+        {
+            return None;
+        }
+        caret_from_screen_rect(top_left.x, top_left.y, bottom_right.x, bottom_right.y, bounds)
     }
 }
 
@@ -475,6 +557,7 @@ pub fn sample_desktop_snapshot(
         screen_w: bounds.logical_w,
         screen_h: bounds.logical_h,
         windows: vec![],
+        caret: None,
         timestamp_ms: now_ms,
     }
 }
@@ -482,6 +565,37 @@ pub fn sample_desktop_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bounds_150() -> VirtualBounds {
+        VirtualBounds {
+            phys_x: 0,
+            phys_y: 0,
+            phys_w: 2560,
+            phys_h: 1440,
+            scale_factor: 1.5,
+            logical_x: 0.0,
+            logical_y: 0.0,
+            logical_w: 2560.0 / 1.5,
+            logical_h: 960.0,
+        }
+    }
+
+    #[test]
+    fn caret_is_converted_to_logical_pixels() {
+        let c = caret_from_screen_rect(300, 600, 302, 630, bounds_150()).unwrap();
+        assert_eq!((c.x, c.y), (200.0, 400.0));
+        assert!((c.h - 20.0).abs() < 1e-9);
+        assert!(c.w >= 1.0);
+    }
+
+    #[test]
+    fn implausible_carets_are_ignored() {
+        let b = bounds_150();
+        assert_eq!(caret_from_screen_rect(10, 10, 10, 10, b), None, "empty");
+        assert_eq!(caret_from_screen_rect(0, 0, 900, 30, b), None, "a whole control, not a caret");
+        assert_eq!(caret_from_screen_rect(-50, 10, -48, 30, b), None, "off the desktop");
+        assert_eq!(caret_from_screen_rect(2600, 10, 2602, 30, b), None, "on a monitor not covered");
+    }
 
     fn base_meta() -> WindowCandidateMeta {
         WindowCandidateMeta {

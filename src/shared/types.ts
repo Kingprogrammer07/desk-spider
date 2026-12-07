@@ -153,7 +153,17 @@ export interface DesktopSnapshot {
   screenW: number;
   screenH: number;
   windows: DesktopWindow[];
+  /** Text cursor of the focused app (its rectangle only), when it shows one. */
+  caret: CaretRect | null;
   timestampMs: number;
+}
+
+/** Top-down overlay px, like the mouse cursor. Mirrors `CaretRect` in win32_tracker.rs. */
+export interface CaretRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 export interface SpeciesSpec {

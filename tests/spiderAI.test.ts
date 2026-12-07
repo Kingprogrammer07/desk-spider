@@ -1,3 +1,5 @@
+import { insideRect } from '../src/engine/focusZone';
+import { typingSpot } from '../src/engine/typingSpot';
 import { describe, expect, it, vi } from 'vitest';
 import { getSpeciesSpec } from '../src/shared/species';
 import type { AppConfig, PetProfile } from '../src/shared/types';
@@ -564,6 +566,30 @@ describe('Biological Spider AI State Machine', () => {
       brain.setUserActivity(1, 0);
       brain.update(0.03, world, webs, { x: 100, y: 100, vx: 0, vy: 0 }, 0, null, [], cfg, 'passive');
       if (i > 500 && inside()) insideLate++;
+    }
+    expect(insideLate).toBe(0);
+    rig.dispose();
+  });
+
+  it('keeps away from the text cursor the user types at, even in a maximized window', () => {
+    const spec = getSpeciesSpec('jumping');
+    const rig = new SpiderRig(spec, { x: 700, y: 500, z: 0 }, 0);
+    const brain = new SpiderBrain({ ...defaultPet(), stage: 'spiderling' }, spec, rig, { x: 700, y: 500, z: 0 }, 9);
+    brain.hourOfDay = () => 14;
+    const world = new WindowWorld();
+    // A maximized foreground window: too big for the window zone, so only the caret spot helps.
+    world.sync([{ id: 1, x: 0, y: 0, w: 1707, h: 920, isForeground: true, zIndex: 0 }], 1707, 960);
+    const webs = new WebSystem();
+    const cfg = { ...defaultConfig(), windowClimbing: false, windowPeeking: false };
+    // Caret at (700, 450) top-down = y 510 in the +Y-up world: right where the spider sits.
+    const spot = typingSpot({ x: 700, y: 450, w: 2, h: 20 }, 960, 0)!;
+    let insideLate = 0;
+    for (let i = 0; i < 2500; i++) {
+      brain.setUserActivity(0.2, 0);
+      brain.setTypingSpot(spot);
+      brain.setNeighbors([{ x: spot.x, y: spot.y, radius: spot.radius }]);
+      brain.update(0.03, world, webs, { x: 100, y: 100, vx: 0, vy: 0 }, 0, null, [], cfg, 'passive');
+      if (i > 400 && insideRect(brain.pos, spot.rect)) insideLate++;
     }
     expect(insideLate).toBe(0);
     rig.dispose();

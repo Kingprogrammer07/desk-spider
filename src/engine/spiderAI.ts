@@ -24,6 +24,7 @@ import {
 } from './activityPlanner';
 import { type Neighbor, avoidanceDirection, personalRadius, targetTaken } from './crowding';
 import { type Rect, focusZone, insideRect, nearestExit } from './focusZone';
+import type { TypingSpot } from './typingSpot';
 import type { Vec3 } from './ikGait';
 import { CALLABLE_TRUST, RIDE_CURSOR_TRUST } from '../shared/trust';
 import { SPIDER_SCIENCE } from '../shared/science';
@@ -233,6 +234,13 @@ export class SpiderBrain {
     this.rig.scheduler.resetAllFeet(this.pos, this.heading);
     this.transitionTo('WANDER', 2.2);
     this.pickRandomWanderTarget(1600, 900);
+  }
+
+  /** Where the user is typing right now (around the text cursor), or null. */
+  private typingSpot: TypingSpot | null = null;
+
+  setTypingSpot(spot: TypingSpot | null): void {
+    this.typingSpot = spot;
   }
 
   /** Called by the overlay every frame with every other spider's position. */
@@ -512,9 +520,18 @@ export class SpiderBrain {
    * Keeps out of the window the user is typing in: a spider inside it walks to the
    * nearest point outside. Busy states (eating, weaving, molting...) finish first.
    */
+  /**
+   * Keeps the spider off the spot the user is typing at (always, while they are active)
+   * and, during steady typing, out of the whole window they type in. A spider inside
+   * walks to the nearest point outside.
+   */
   private keepOutOfTypingWindow(world: WindowWorld, mode: InteractiveMode): void {
-    this.avoidZone =
-      mode === 'passive' && this.userFocus >= FOCUS_THRESHOLD ? focusZone(world.windows, world.screenW, world.screenH) : null;
+    const passive = mode === 'passive';
+    const windowZone =
+      passive && this.userFocus >= FOCUS_THRESHOLD ? focusZone(world.windows, world.screenW, world.screenH) : null;
+    const spot = passive ? (this.typingSpot?.rect ?? null) : null;
+    // The caret spot wins when the spider stands in it; otherwise the window zone applies.
+    this.avoidZone = spot && insideRect(this.pos, spot) ? spot : (windowZone ?? spot);
     const zone = this.avoidZone;
     if (!zone || !SpiderBrain.LEAVE_ZONE_STATES.has(this.state) || !insideRect(this.pos, zone)) return;
     if (this.state === 'WANDER' && !insideRect(this.targetPos, zone)) return; // already leaving

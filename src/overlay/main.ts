@@ -29,6 +29,7 @@ import { PetTooltip } from './petTooltip';
 import { UserActivityTracker } from '../engine/userActivity';
 import { BubbleDirector, type BubbleEvent } from '../engine/bubbleDirector';
 import { FOCUS_THRESHOLD } from '../engine/activityPlanner';
+import { typingSpot } from '../engine/typingSpot';
 import { type ShadowCaster, ShadowPatches } from './shadowPatches';
 import { SpeechBubbles } from './speechBubbles';
 import { bubbleText, type BubbleContext } from './bubbleText';
@@ -352,6 +353,7 @@ let latestSnap: DesktopSnapshot = {
   screenW,
   screenH,
   windows: [],
+  caret: null,
   timestampMs: 0,
 };
 
@@ -810,8 +812,12 @@ async function init(): Promise<void> {
         y: e.brain.pos.y,
         radius: e.brain.personalSpace,
       }));
+      // Where the user is typing: every spider keeps out of it and walks around it.
+      const spot = interactiveMode === 'passive' ? typingSpot(latestSnap.caret, screenH, userActivity.idleSec) : null;
+      if (spot) crowd.push({ id: '', x: spot.x, y: spot.y, radius: spot.radius });
 
       for (const [petId, entry] of brains.entries()) {
+        entry.brain.setTypingSpot(spot);
         entry.brain.setNeighbors(crowd.filter((c) => c.id !== petId));
         // Gentle passive cursor stroke detection when moving slowly over a spider
         if (interactiveMode === 'passive') {
