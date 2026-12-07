@@ -134,4 +134,41 @@ describe('Verlet Silk Web Physics', () => {
     expect(sys.cutAlongSegment(900, 900, 1200, 950, 9)).toBe(0);
     expect(sys.getActiveStrandCount()).toBe(before);
   });
+
+  it('builds a black-widow cobweb as a 3D tangle hung from its supports, strand by strand', () => {
+    const sys = new WebSystem(3);
+    let seed = 7;
+    const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 0xffffffff);
+    const anchors = [
+      { x: 220, y: 948 },
+      { x: 110, y: 948 },
+      { x: 12, y: 948 },
+      { x: 12, y: 838 },
+      { x: 12, y: 728 },
+    ];
+    const web = sys.beginTangleWeb(anchors, rand)!;
+    const plan = web.plannedStrands!;
+    expect(plan.length).toBeGreaterThan(9);
+    expect(sys.getActiveStrandCount()).toBe(0);
+
+    // Free nodes lie inside the corner and at different depths (a tangle, not a flat orb)
+    const free = web.nodes.filter((n) => n.held);
+    expect(free).toHaveLength(9);
+    for (const n of free) {
+      expect(n.x).toBeGreaterThanOrEqual(12);
+      expect(n.y).toBeLessThanOrEqual(948);
+    }
+    expect(new Set(free.map((n) => Math.round(n.z))).size).toBeGreaterThan(2);
+
+    // Unlaid nodes hold still; once silk attaches they hang from it
+    for (let i = 0; i < 60; i++) sys.step(0.016);
+    for (const n of web.nodes.filter((x) => x.held)) expect(n.pinned).toBe(true);
+    plan.forEach((_, i) => sys.layPlannedStrand(web, i));
+    expect(sys.getActiveStrandCount()).toBe(plan.length);
+    expect(web.nodes.some((n) => n.held)).toBe(false);
+    expect(sys.layPlannedStrand(web, plan.length)).toBe(false);
+    for (let i = 0; i < 120; i++) sys.step(0.016);
+    for (const n of web.nodes) expect(Number.isFinite(n.x) && Number.isFinite(n.y)).toBe(true);
+    expect(sys.findCatchingWeb(web.centerX, web.centerY)).toBe(web);
+  });
 });

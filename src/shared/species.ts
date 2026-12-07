@@ -4,9 +4,9 @@ export const SPIDER_SPECIES: Record<SpiderSpeciesId, SpeciesSpec> = {
   jumping: {
     id: 'jumping',
     displayName: 'Jumping Spider',
-    scientificName: 'Phidippus regius',
+    scientificName: 'Habronattus coecatus',
     summary:
-      'Baxmal tukli, chuqur shisha ko‘zli, zumrad xelitserali va epchil sakrovchi o‘rgimchak.',
+      'Mayda, epchil ovchi: katta old ko‘zlari bilan masofani o‘lchab, xavfsizlik ipini bog‘lab sakraydi.',
     bodyLengthPx: 32,
     prosomaRatio: 0.48,
     abdomenRatio: [0.45, 0.41, 0.57],
@@ -31,9 +31,9 @@ export const SPIDER_SPECIES: Record<SpiderSpeciesId, SpeciesSpec> = {
   wolf: {
     id: 'wolf',
     displayName: 'Wolf Spider',
-    scientificName: 'Hogna carolinensis',
+    scientificName: 'Rabidosa rabida',
     summary:
-      'Tabiiy kamuflyaj chiziqli, tikanli uzun oyoqli, tez yuguruvchi va faol ta’qib qiluvchi ovchi.',
+      'To‘r to‘qimaydigan tungi ovchi: yugurib quvadi, ona tuxum xaltasini o‘zi bilan olib yuradi.',
     bodyLengthPx: 42,
     prosomaRatio: 0.46,
     abdomenRatio: [0.37, 0.34, 0.62],
@@ -60,7 +60,7 @@ export const SPIDER_SPECIES: Record<SpiderSpeciesId, SpeciesSpec> = {
     displayName: 'Black Widow',
     scientificName: 'Latrodectus mactans',
     summary:
-      'Yaltiroq obsidian xitinli, alvon qumsoat belgili, nozik oyoqli va mohir to‘r to‘quvchi.',
+      'Yaltiroq qora, qorni ostida qizil qum soat belgisi bor; burchaklarda chigal to‘r to‘qiydi.',
     bodyLengthPx: 36,
     prosomaRatio: 0.34,
     abdomenRatio: [0.58, 0.56, 0.68],

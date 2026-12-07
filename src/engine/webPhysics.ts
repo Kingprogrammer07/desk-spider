@@ -14,6 +14,8 @@ export interface WebNode {
   winOffsetX?: number;
   winOffsetY?: number;
   vibration: number;
+  /** A planned cobweb node with no silk yet: held in place until its first strand is laid. */
+  held?: boolean;
 }
 
 export interface WebStrand {
@@ -43,6 +45,8 @@ export interface SilkWeb {
   radius: number;
   ringNodesBySpoke: number[][];
   hubIndex: number;
+  /** Cobweb only: strands (node index pairs) still to be laid, in building order. */
+  plannedStrands?: Array<[number, number]>;
 }
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
@@ -220,6 +224,99 @@ export class WebSystem {
 
     this.webs.push(web);
     return web;
+  }
+
+  /**
+   * Begins an irregular 3D tangle web (Theridiidae "cobweb", e.g. black widows): free
+   * nodes scattered inside the hull of the anchors at varying depth, each tied to its
+   * nearest neighbours. No strands exist yet; `layPlannedStrand` adds them one by one,
+   * support-attached strands first, as the spider walks the scaffold.
+   */
+  beginTangleWeb(anchors: WebAnchorInput[], rand: () => number, freeNodes = 9): SilkWeb | null {
+    if (anchors.length < 3) return null;
+    if (this.webs.length >= this.maxWebs) this.webs.shift();
+
+    const web: SilkWeb = {
+      id: this.nextWebId++,
+      nodes: [],
+      strands: [],
+      centerX: 0,
+      centerY: 0,
+      radius: 30,
+      ringNodesBySpoke: [],
+      hubIndex: 0,
+      plannedStrands: [],
+    };
+    const anchorIdx = anchors.map((a) => this.addNode(web, a.x, a.y, a.z ?? 2, true, a));
+    const freeIdx: number[] = [];
+    for (let i = 0; i < freeNodes; i++) {
+      // Random convex combination keeps every free node inside the anchors' hull.
+      const weights = anchors.map(() => rand() + 0.05);
+      const sum = weights.reduce((a, b) => a + b, 0);
+      let x = 0;
+      let y = 0;
+      anchors.forEach((a, k) => {
+        x += (a.x * weights[k]) / sum;
+        y += (a.y * weights[k]) / sum;
+      });
+      const idx = this.addNode(web, x, y, 2 + rand() * 10, true);
+      web.nodes[idx].held = true;
+      freeIdx.push(idx);
+    }
+
+    const centerX = web.nodes.reduce((s, n) => s + n.x, 0) / web.nodes.length;
+    const centerY = web.nodes.reduce((s, n) => s + n.y, 0) / web.nodes.length;
+    web.centerX = centerX;
+    web.centerY = centerY;
+    web.radius = Math.max(30, ...anchors.map((a) => Math.hypot(a.x - centerX, a.y - centerY)));
+    // The spider waits on the free node nearest the middle.
+    web.hubIndex = freeIdx.reduce((best, i) =>
+      Math.hypot(web.nodes[i].x - centerX, web.nodes[i].y - centerY) <
+      Math.hypot(web.nodes[best].x - centerX, web.nodes[best].y - centerY)
+        ? i
+        : best,
+    );
+
+    const seen = new Set<string>();
+    const plan = (a: number, b: number) => {
+      const key = a < b ? `${a}-${b}` : `${b}-${a}`;
+      if (a === b || seen.has(key)) return;
+      seen.add(key);
+      web.plannedStrands!.push([a, b]);
+    };
+    const nearest = (from: number, pool: number[], count: number) =>
+      pool
+        .filter((i) => i !== from)
+        .sort(
+          (i, j) =>
+            Math.hypot(web.nodes[i].x - web.nodes[from].x, web.nodes[i].y - web.nodes[from].y) -
+            Math.hypot(web.nodes[j].x - web.nodes[from].x, web.nodes[j].y - web.nodes[from].y),
+        )
+        .slice(0, count);
+    // 1) Mooring lines: every free node hangs from its nearest support.
+    for (const f of freeIdx) plan(nearest(f, anchorIdx, 1)[0], f);
+    // 2) The tangle: each free node tied to its two nearest free neighbours.
+    for (const f of freeIdx) for (const n of nearest(f, freeIdx, 2)) plan(f, n);
+
+    this.webs.push(web);
+    return web;
+  }
+
+  /** Lays the next planned cobweb strand; returns false once the plan is finished. */
+  layPlannedStrand(web: SilkWeb, idx: number): boolean {
+    const pair = web.plannedStrands?.[idx];
+    if (!pair) return false;
+    this.addStrand(web, pair[0], pair[1], 0.66, 5.5);
+    for (const end of pair) {
+      const node = web.nodes[end];
+      if (node.held) {
+        // Silk now carries it: from here on it sags and sways with the web.
+        node.held = false;
+        node.pinned = false;
+      }
+    }
+    this.pluckAt(web.nodes[pair[1]].x, web.nodes[pair[1]].y, 0.3, 60);
+    return true;
   }
 
   /**

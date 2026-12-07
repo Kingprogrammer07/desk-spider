@@ -501,4 +501,22 @@ describe('Biological Spider AI State Machine', () => {
     expect(nearEdgeFrames / (frames - 600)).toBeGreaterThan(0.6);
     rig.dispose();
   });
+
+  it('only web-building species weave: jumping and wolf spiders never do', () => {
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    for (const species of ['jumping', 'wolf'] as const) {
+      const spec = getSpeciesSpec(species);
+      const rig = new SpiderRig(spec, { x: 120, y: 860, z: 0 }, 0);
+      const brain = new SpiderBrain({ ...defaultPet(), species, stage: 'adult' }, spec, rig, { x: 120, y: 860, z: 0 }, 9);
+      brain.hourOfDay = () => 21;
+      const webs = new WebSystem();
+      expect(brain.triggerWeaveWeb(world, webs)).toBe(false);
+      for (let i = 0; i < 2000; i++) {
+        brain.update(0.03, world, webs, { x: 1500, y: 200, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+      }
+      expect(webs.webs).toHaveLength(0);
+      rig.dispose();
+    }
+  });
 });

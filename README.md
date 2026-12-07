@@ -3,7 +3,7 @@
 Windows 11 uchun ultrayengil, to‘liq oflayn va real-time 3D PBR grafikali desktop o‘rgimchak hamroh ilovasi (**Tauri v2 + Rust Win32 + Three.js WebGL2**).
 
 ## Asosiy imkoniyatlar
-- **3 ta realistik 3D tur:** *Jumping Spider* (*Phidippus regius*), *Wolf Spider* (*Hogna carolinensis*), *Black Widow* (*Latrodectus mactans*) — protsedural PBR xitin teksturalari, 8 ta yaltiroq ko‘z (`ocelli`), mayin tukchalar (`InstancedMesh` setae), harakatlanuvchi pedipalplar va real-time stol soyasi (`ShadowMaterial`).
+- **3 ta realistik 3D tur:** *Jumping Spider* (*Habronattus coecatus*), *Wolf Spider* (*Rabidosa rabida*), *Black Widow* (*Latrodectus mactans*). Har birining xatti-harakati biologiyasiga mos: faqat qora beva chigal to‘r (cobweb) to‘qiydi, sakrovchi o‘rgimchak kunduzi, bo‘ri o‘rgimchak va qora beva kechasi faolroq ovlaydi. Terrarium'da manbalari bilan ilmiy ma’lumotnoma bor — protsedural PBR xitin teksturalari, 8 ta yaltiroq ko‘z (`ocelli`), mayin tukchalar (`InstancedMesh` setae), harakatlanuvchi pedipalplar va real-time stol soyasi (`ShadowMaterial`).
 - **8-oyoqli 3D IK va Alternating Tetrapod Gait:** Har bir oyoq bo‘g‘imi (`coxa`, `femur`, `tibia`, `tarsus`) analitik IK bilan hisoblanadi; oyoqlar sirtdan sirpanmaydi.
 - **Win32 Oynalar Fizikasi:** Ochiq oynalar chekkasida yurish (`DWMWA_EXTENDED_FRAME_BOUNDS`), oyna orqasiga yashirinib mo‘ralash (`Invisible Occluder`), oyna yopilganda ipak arqonda tushish (`RAPPEL`), va to‘liq ekranli o‘yin/videoda avtomatik yashirinish (`SHQueryUserNotificationState`).
 - **Elastik Verlet To‘rlar va Ekosistema:** Oyna va ekran burchaklariga bog‘lanuvchi tebranuvchi to‘rlar, 4 xil hasharot (*Fruit Fly*, *Mosquito*, *Moth*, *Firefly*), ovlash, XP orqali o‘sish va shaffof po‘st tashlash (`Exuvia`).

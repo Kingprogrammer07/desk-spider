@@ -14,9 +14,10 @@ import {
   cursorFleeRadius,
   isCursorThreatening,
 } from './cursorInteraction';
-import { type Activity, pickActivity, scoreActivities, traitScale } from './activityPlanner';
+import { type Activity, isWeavingHour, pickActivity, scoreActivities, traitScale } from './activityPlanner';
 import type { Vec3 } from './ikGait';
 import { CALLABLE_TRUST, RIDE_CURSOR_TRUST } from '../shared/trust';
+import { SPIDER_SCIENCE } from '../shared/science';
 import type { SpiderRigLike } from './spiderModel';
 import type { SilkWeb, WebSystem } from './webPhysics';
 import { SAME_SITE_RADIUS, findWebSite, listWebSites, type WebSite } from './webSites';
@@ -312,8 +313,8 @@ export class SpiderBrain {
    * there to spin. Returns false when no free spot exists: silk is never strung in open air.
    */
   triggerWeaveWeb(world: WindowWorld, webs: WebSystem): boolean {
-    // One web per spider, and never evict someone else's web to make room.
-    if (this.hasIntactOwnWeb(webs) || webs.isFull()) return false;
+    // Only web-building species weave; one web per spider; never evict someone else's web.
+    if (!this.buildsCaptureWebs || this.hasIntactOwnWeb(webs) || webs.isFull()) return false;
     const site = findWebSite(
       this.pos.x,
       this.pos.y,
@@ -333,6 +334,19 @@ export class SpiderBrain {
     return true;
   }
 
+  /** True for species that build capture webs (only cobweb weavers in this app). */
+  private get buildsCaptureWebs(): boolean {
+    return SPIDER_SCIENCE[this.spec.id]?.webStyle === 'cobweb';
+  }
+
+  /** Day hunters (jumping spiders) hunt more by day, night hunters (wolf spiders, widows) at night. */
+  private huntingHourFactor(): number {
+    const activeAt = SPIDER_SCIENCE[this.spec.id]?.activeAt;
+    if (!activeAt) return 1;
+    const dark = isWeavingHour(this.hourOfDay());
+    return (activeAt === 'night') === dark ? 1.4 : 0.7;
+  }
+
   /** Existing webs plus sites this spider recently failed to reach. */
   private blockedWebSpots(webs: WebSystem): Array<{ centerX: number; centerY: number }> {
     this.failedWeaveSites = this.failedWeaveSites.filter((f) => f.untilSec > this.timeSec);
@@ -345,50 +359,30 @@ export class SpiderBrain {
     return !!web && web.strands.reduce((n, st) => n + (st.broken ? 0 : 1), 0) >= 6;
   }
 
+  /**
+   * Builds the species' real web. Only cobweb weavers (black widows) build capture webs:
+   * a 3D tangle laid strand by strand, mooring lines to the supports first.
+   */
   private startWeaving(site: WebSite, webs: WebSystem): boolean {
-    const anchors = site.anchors;
-    const rings = 3;
-    const web = webs.beginProgressiveWeb(anchors, rings);
-    if (!web) return false;
+    const web = webs.beginTangleWeb(site.anchors, () => this.rand());
+    if (!web || !web.plannedStrands) return false;
     this.ownWebId = web.id;
     this.failedWeaveSites = this.failedWeaveSites.filter(
       (f) => Math.hypot(f.x - site.hubX, f.y - site.hubY) > SAME_SITE_RADIUS,
     );
 
-    const steps: WeaveTask['steps'] = [];
+    const steps: WeaveTask['steps'] = web.plannedStrands.map(([, to], idx) => ({
+      x: web.nodes[to].x,
+      y: web.nodes[to].y,
+      onReach: () => {
+        webs.layPlannedStrand(web, idx);
+      },
+    }));
     const hub = web.nodes[web.hubIndex];
+    // Finish by settling on the tangle's heart to wait for prey.
+    steps.push({ x: hub.x, y: hub.y, onReach: () => {} });
 
-    // Phase 1: Walk to each outer anchor and lay radial spokes back & forth through hub
-    for (let s = 0; s < anchors.length; s++) {
-      const outer = web.nodes[web.ringNodesBySpoke[s][web.ringNodesBySpoke[s].length - 1]];
-      steps.push({
-        x: outer.x,
-        y: outer.y,
-        onReach: () => webs.layRadialSpoke(web, s),
-      });
-    }
-
-    // Walk to hub to start spiral
-    steps.push({
-      x: hub.x,
-      y: hub.y,
-      onReach: () => {},
-    });
-
-    // Phase 2: Spin capture rings outward from inner ring to outer ring
-    for (let r = 0; r < rings; r++) {
-      for (let s = 0; s < anchors.length; s++) {
-        const nextS = (s + 1) % anchors.length;
-        const n = web.nodes[web.ringNodesBySpoke[nextS][r]];
-        steps.push({
-          x: n.x,
-          y: n.y,
-          onReach: () => webs.laySpiralSegment(web, r, s),
-        });
-      }
-    }
-
-    this.transitionTo('WEAVE_WEB', 16.0);
+    this.transitionTo('WEAVE_WEB', 30.0);
     this.weaveTask = {
       web,
       system: webs,
@@ -575,7 +569,8 @@ export class SpiderBrain {
           bestPrey = p;
         }
       }
-      const huntChance = 0.25 * (0.4 + config.aggression) * traitScale(this.traits.appetite, 0.5);
+      const huntChance =
+        0.25 * (0.4 + config.aggression) * traitScale(this.traits.appetite, 0.5) * this.huntingHourFactor();
       if (bestPrey && (bestPrey.trapped || this.rand() < huntChance)) {
         this.targetPreyId = bestPrey.id;
         this.transitionTo('HUNT_PREY', 6.5);
@@ -1260,7 +1255,11 @@ export class SpiderBrain {
       ledgeNearby: !!ledge,
       peekSpotNearby: !!peek,
       canWeave:
-        (this.pet.stage ?? 'adult') !== 'spiderling' && config.webWeaving && !ownWeb && webs.webs.length < webCap,
+        this.buildsCaptureWebs &&
+        (this.pet.stage ?? 'adult') !== 'spiderling' &&
+        config.webWeaving &&
+        !ownWeb &&
+        webs.webs.length < webCap,
       distToOwnHub: hub ? Math.hypot(hub.x - this.pos.x, hub.y - this.pos.y) : null,
       peckish: 1 - this.fullness,
     });

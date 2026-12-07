@@ -105,15 +105,54 @@ fn album_info(state: State<'_, SettingsState>) -> AlbumInfo {
 fn open_album_folder(state: State<'_, SettingsState>) -> Result<(), String> {
     let dir = album::album_dir(&state.path);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Albom papkasini yaratib bo‘lmadi: {e}"))?;
-    // Absolute path: never pick up an explorer.exe planted next to the app.
-    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    let explorer = std::path::PathBuf::from(system_root).join("explorer.exe");
     let dir = dir.canonicalize().unwrap_or(dir);
-    std::process::Command::new(explorer)
+    std::process::Command::new(windows_explorer())
         .arg(&dir)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("Albomni ochib bo‘lmadi: {e}"))
+}
+
+/// Absolute path to explorer.exe: never pick up a copy planted next to the app.
+fn windows_explorer() -> std::path::PathBuf {
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    std::path::PathBuf::from(system_root).join("explorer.exe")
+}
+
+/// Only plain https links made of URL-safe characters (the science panel's sources).
+fn is_safe_https_url(url: &str) -> bool {
+    url.len() <= 300
+        && url.starts_with("https://")
+        && url
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(c))
+}
+
+/// Opens a science-source link in the user's default browser.
+#[tauri::command]
+fn open_source_link(url: String) -> Result<(), String> {
+    if !is_safe_https_url(&url) {
+        return Err("Havola qabul qilinmadi.".to_string());
+    }
+    std::process::Command::new(windows_explorer())
+        .arg(&url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Havolani ochib bo‘lmadi: {e}"))
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::is_safe_https_url;
+
+    #[test]
+    fn only_plain_https_links_are_opened() {
+        assert!(is_safe_https_url("https://en.wikipedia.org/wiki/Latrodectus_mactans"));
+        assert!(!is_safe_https_url("http://example.com"));
+        assert!(!is_safe_https_url("file:///C:/Windows/System32/calc.exe"));
+        assert!(!is_safe_https_url("https://x.com/\"&calc"));
+        assert!(!is_safe_https_url("https://x.com/a b"));
+    }
 }
 
 #[tauri::command]
@@ -465,6 +504,7 @@ pub fn run() {
             save_album_photo,
             album_info,
             open_album_folder,
+            open_source_link,
             lay_egg_sac_cmd,
             warm_egg_sac_cmd,
             hatch_egg_sac_cmd,

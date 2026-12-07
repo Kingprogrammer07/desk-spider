@@ -14,6 +14,7 @@ import { TRUST_TIER_LABELS, trustTier } from '../shared/trust';
 import { renderLifeStory } from './lifeStory';
 import { buildFamilyForest, renderFamilyForest } from './familyTree';
 import { renderCredits } from './credits';
+import { renderFact, renderSpeciesScience } from './sciencePanel';
 import { PreviewStudio } from './preview3d';
 
 const appEl = document.getElementById('app')!;
@@ -183,8 +184,8 @@ function render(): void {
               <div class="field">
                 <label>Tur</label>
                 <select id="sel-species">
-                  <option value="jumping">Jumping Spider (Phidippus)</option>
-                  <option value="wolf">Wolf Spider (Hogna)</option>
+                  <option value="jumping">Jumping Spider (Habronattus)</option>
+                  <option value="wolf">Wolf Spider (Rabidosa)</option>
                   <option value="black_widow">Black Widow (Latrodectus)</option>
                 </select>
               </div>
@@ -203,6 +204,18 @@ function render(): void {
             <h3 class="section-title">Xarakter va Kundalik</h3>
             <div id="trait-chips" class="stage-strip"></div>
             <ul id="diary-list" class="diary-list"></ul>
+          </div>
+
+          <div class="card">
+            <h3 class="section-title">Ilmiy Ma’lumotnoma</h3>
+            <div id="science-card"></div>
+            <div class="fact-box">
+              <div class="fact-head">
+                <span class="fact-label">Bilasizmi?</span>
+                <button id="btn-next-fact" type="button">Keyingi fakt</button>
+              </div>
+              <p id="fact-text"></p>
+            </div>
           </div>
 
           <div class="card">
@@ -263,6 +276,10 @@ function render(): void {
     studio = new PreviewStudio(document.getElementById('preview-stage')!);
     wireStaticEvents();
     renderCredits(document.getElementById('credits')!);
+    const factEl = document.getElementById('fact-text')!;
+    let factIdx = Math.floor(Math.random() * 1000);
+    renderFact(factEl, factIdx);
+    document.getElementById('btn-next-fact')!.onclick = () => renderFact(factEl, ++factIdx);
   }
 
   // Update dynamic values
@@ -322,6 +339,7 @@ function render(): void {
   document.getElementById('stat-molts')!.textContent = `${pet.moltsCount} / ${pet.ageDays}k`;
   document.getElementById('pet-count')!.textContent = String(config.pets.length);
 
+  renderSpeciesScience(document.getElementById('science-card')!, pet.species);
   renderFamilyForest(document.getElementById('family-tree')!, buildFamilyForest(config.pets), pet.id);
   document.getElementById('album-count')!.textContent = String(albumCount);
 

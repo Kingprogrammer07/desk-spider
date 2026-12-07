@@ -11,6 +11,7 @@ pullik relizga chiqarib bo‘lmaydi. Quyidagi bandlar tartib bilan bajariladi.
 | `wolf.glb`, `insect_fruit_fly.glb`, `insect_firefly.glb` | CC BY 4.0 | Mumkin | Ilova ichida muallifni ko‘rsatish |
 | `insect_moth.glb` | CC BY-SA 4.0 | Mumkin | Muallifni ko‘rsatish; o‘zgartirilgan model ham CC BY-SA ostida tarqatiladi |
 | `black_widow.glb` (BlendSwap) | CC0 | Mumkin | Talab yo‘q (`BLENDSWAP_LICENSE.txt` saqlanadi) |
+| `insect_mosquito.glb` | **Noma’lum** | **Aniqlanmagan** | `CREDITS.md` da manbasi yo‘q: muallif va litsenziyani topish yoki modelni almashtirish |
 
 CC BY/BY-SA talabi bajarilgan: mualliflar ro‘yxati Terrarium'dagi „3D Model Mualliflari“
 kartasida ko‘rinadi (`src/control/credits.ts`). Model almashtirilsa, uni `CREDITS.md` bilan birga yangilash kerak.
