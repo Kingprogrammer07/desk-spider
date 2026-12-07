@@ -15,7 +15,13 @@ export type Activity =
   | 'weave_web'
   | 'go_to_web'
   | 'wait_at_hub'
+  | 'build_home'
+  | 'go_home'
+  | 'rest_at_home'
   | 'watch_user'
+  | 'curious_wave'
+  | 'gift_user'
+  | 'follow_mother'
   | 'zoomies'
   | 'groom'
   | 'rest'
@@ -48,6 +54,16 @@ export interface PlannerContext {
   distToOwnHub: number | null;
   /** 0-1, how soon the spider's belly wants food (1 - in-memory fullness). */
   peckish: number;
+  /** True when the spider is comfortably full and has no urge to forage. */
+  sated?: boolean;
+  /** Distance to claimed permanent home retreat, or null if none built yet. */
+  distToHome?: number | null;
+  /** True when this spider should build/claim a home retreat. */
+  needsHome?: boolean;
+  /** True when a trusting spider can offer a small silk-dew gift right now. */
+  canGift?: boolean;
+  /** Distance to mother spider (spiderlings with living mother only). */
+  distToMother?: number | null;
 }
 
 export interface ScoredActivity {
@@ -77,32 +93,52 @@ export function scoreActivities(c: PlannerContext): ScoredActivity[] {
   const t = c.traits;
   const focused = c.userFocus >= FOCUS_THRESHOLD;
   const userAway = c.userIdleSec > 30;
+  const sated = c.sated ?? false;
+  const homeDist = c.distToHome ?? null;
+  const nearHome = homeDist !== null && homeDist <= 38;
+  const awayFromHome = homeDist !== null && homeDist > 38;
+  const motherDist = c.distToMother ?? null;
+
   const scores: Record<Activity, number> = {
     sleep:
       (Math.max(0, (28 - c.hunger) / 28) * 1.2 +
         Math.max(0, (25 - c.affection) / 25) * 1.2 +
         (isNightHour(c.hour) ? 0.7 : 0) +
-        (c.energy < 30 ? 0.4 : 0)) *
+        (c.energy < 30 ? 0.4 : 0) +
+        (sated && (nearHome || c.distToOwnHub !== null) ? 0.16 : 0)) *
       traitScale(t.laziness, 0.5),
     guard_egg: c.hasEggToGuard ? 0.55 : 0,
     perch_by_user:
       c.trust >= 45 && c.distToCursor < 560 && !focused
         ? 0.22 * (1 + (100 - c.affection) / 100) * (userAway ? 0.5 : 1)
         : 0,
-    climb_window: c.ledgeNearby && !focused ? 0.3 * traitScale(t.curiosity, 0.5) : 0,
-    peek_behind: c.peekSpotNearby ? 0.2 * traitScale(t.curiosity, 0.3) * traitScale(t.boldness, -0.4) : 0,
+    climb_window: c.ledgeNearby && !focused ? 0.28 * traitScale(t.curiosity, 0.5) : 0,
+    peek_behind: c.peekSpotNearby ? 0.22 * traitScale(t.curiosity, 0.3) * traitScale(t.boldness, -0.4) : 0,
     weave_web: c.canWeave
       ? Math.min(0.5, 0.45 * c.webAffinity * (0.3 + c.peckish) * (isWeavingHour(c.hour) ? 1.5 : 0.6))
       : 0,
     go_to_web: c.distToOwnHub !== null && c.distToOwnHub > 30 ? 0.3 * c.webAffinity + 0.1 + (focused ? 0.4 : 0) : 0,
     wait_at_hub: c.distToOwnHub !== null && c.distToOwnHub <= 30 ? 0.6 * c.webAffinity + 0.3 : 0,
+    build_home: c.needsHome && !focused ? 0.65 * (sated ? 1.4 : 0.8) : 0,
+    go_home: awayFromHome ? (sated ? 0.46 : 0.18) + (focused ? 0.55 : 0) : 0,
+    rest_at_home: nearHome ? (sated ? 0.72 : 0.32) + (focused ? 0.65 : 0) : 0,
     watch_user: c.distToCursor < 380 && !focused ? 0.3 * traitScale(t.curiosity, 0.6) : 0,
+    curious_wave:
+      !focused && c.trust >= 30 && c.distToCursor > 90 && c.distToCursor < 290 && !userAway
+        ? 0.28 * traitScale(t.curiosity, 0.5) * traitScale(t.playfulness, 0.3)
+        : 0,
+    gift_user:
+      c.canGift && !focused && c.trust >= 50 && sated && !userAway && c.distToCursor < 720
+        ? 0.34 * traitScale(t.playfulness, 0.4)
+        : 0,
+    follow_mother:
+      motherDist !== null && motherDist > 110 && !focused ? 0.42 * traitScale(t.curiosity, 0.2) : 0,
     zoomies: !focused ? Math.max(0, t.playfulness - 0.5) * 0.3 : 0,
-    groom: 0.15,
-    rest: 0.25 * traitScale(t.laziness, 0.6) + c.userFocus * 0.4,
-    // While the user concentrates, a spider without a web settles at the nearest screen edge.
-    retreat_to_edge: focused && c.distToOwnHub === null ? 0.9 * c.userFocus : 0,
-    wander: 0.45 * traitScale(t.laziness, -0.5) * (1 - 0.95 * c.userFocus),
+    groom: 0.15 + (sated ? 0.18 : 0),
+    rest: 0.25 * traitScale(t.laziness, 0.6) + c.userFocus * 0.4 + (sated ? 0.2 : 0),
+    // While the user concentrates, a spider without a web or home settles at the nearest screen edge.
+    retreat_to_edge: focused && c.distToOwnHub === null && homeDist === null ? 0.9 * c.userFocus : 0,
+    wander: 0.42 * traitScale(t.laziness, -0.5) * (sated ? 0.55 : 1) * (1 - 0.95 * c.userFocus),
   };
   return (Object.keys(scores) as Activity[])
     .map((activity) => ({ activity, score: Number.isFinite(scores[activity]) ? Math.max(0, scores[activity]) : 0 }))

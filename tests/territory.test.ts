@@ -4,6 +4,7 @@ import {
   type TerritorySpider,
   clashStrength,
   findClashes,
+  findFriendlyGreeting,
   territoryRadius,
 } from '../src/engine/territory';
 
@@ -67,5 +68,14 @@ describe('territory', () => {
     const clashes = findClashes([res, x, y], new Map(), 0);
     const ids = clashes.flatMap((c) => [c.winnerId, c.loserId]);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('lets peaceful jumping spiders share a friendly greeting with cooldown', () => {
+    const a = spider('a', 300, 300, { species: 'jumping' });
+    const b = spider('b', 350, 300, { species: 'jumping' });
+    const mem = new Map<string, number>();
+    expect(findFriendlyGreeting([a, b], mem, 10)).toEqual({ aId: 'a', bId: 'b' });
+    expect(findFriendlyGreeting([a, b], mem, 20)).toBeNull();
+    expect(findFriendlyGreeting([a, { ...b, species: 'wolf' }], mem, 200)).toBeNull();
   });
 });

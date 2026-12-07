@@ -64,12 +64,21 @@ export function parseAssistantCommand(raw: string): AssistantCommand | null {
   }
 }
 
+import type { StoredAssistantState } from '../shared/types';
+
 export class AssistantTimers {
   private phase: PomodoroPhase = 'idle';
   private round = 0;
   private phaseEndsAtMs = 0;
   private reminders: Reminder[] = [];
   private nextId = 1;
+  private focusMinutes = FOCUS_MINUTES;
+  private breakMinutes = BREAK_MINUTES;
+
+  setDurations(focusMin: number, breakMin: number): void {
+    if (Number.isFinite(focusMin)) this.focusMinutes = Math.max(5, Math.min(90, Math.round(focusMin)));
+    if (Number.isFinite(breakMin)) this.breakMinutes = Math.max(1, Math.min(30, Math.round(breakMin)));
+  }
 
   /** Applies a command; returns false when it could not be applied (e.g. reminder list full). */
   apply(cmd: AssistantCommand, nowMs: number): boolean {
@@ -77,7 +86,7 @@ export class AssistantTimers {
       case 'pomodoro_start':
         this.round = 1;
         this.phase = 'focus';
-        this.phaseEndsAtMs = nowMs + FOCUS_MINUTES * 60_000;
+        this.phaseEndsAtMs = nowMs + this.focusMinutes * 60_000;
         return true;
       case 'pomodoro_stop':
         this.phase = 'idle';
@@ -110,12 +119,12 @@ export class AssistantTimers {
     if (this.phase !== 'idle' && nowMs >= this.phaseEndsAtMs) {
       if (this.phase === 'focus') {
         this.phase = 'break';
-        this.phaseEndsAtMs = nowMs + BREAK_MINUTES * 60_000;
+        this.phaseEndsAtMs = nowMs + this.breakMinutes * 60_000;
         events.push({ kind: 'break_start', round: this.round });
       } else {
         this.round += 1;
         this.phase = 'focus';
-        this.phaseEndsAtMs = nowMs + FOCUS_MINUTES * 60_000;
+        this.phaseEndsAtMs = nowMs + this.focusMinutes * 60_000;
         events.push({ kind: 'focus_start', round: this.round });
       }
     }
@@ -130,5 +139,56 @@ export class AssistantTimers {
       remainingSec: this.phase === 'idle' ? 0 : secs(this.phaseEndsAtMs),
       reminders: this.reminders.map((r) => ({ id: r.id, text: r.text, remainingSec: secs(r.dueAtMs) })),
     };
+  }
+
+  exportState(nowMs: number, epochNowMs: number): StoredAssistantState {
+    const delta = epochNowMs - nowMs;
+    return {
+      reminders: this.reminders
+        .filter((r) => r.dueAtMs > nowMs)
+        .slice(0, MAX_REMINDERS)
+        .map((r) => ({
+          id: r.id,
+          text: r.text,
+          dueAtEpochMs: Math.round(r.dueAtMs + delta),
+        })),
+      activePhase: this.phase,
+      phaseEndsAtEpochMs:
+        this.phase !== 'idle' && this.phaseEndsAtMs > nowMs ? Math.round(this.phaseEndsAtMs + delta) : null,
+      round: this.round,
+    };
+  }
+
+  restoreState(stored: StoredAssistantState, nowMs: number, epochNowMs: number): void {
+    this.reminders = [];
+    let maxId = 0;
+    for (const r of stored.reminders ?? []) {
+      const text = (r.text ?? '').trim().slice(0, MAX_REMINDER_TEXT);
+      if (!text || typeof r.dueAtEpochMs !== 'number' || r.dueAtEpochMs <= epochNowMs) continue;
+      if (this.reminders.length >= MAX_REMINDERS) break;
+      const id = Number.isInteger(r.id) && r.id > 0 ? r.id : ++maxId;
+      maxId = Math.max(maxId, id);
+      this.reminders.push({
+        id,
+        text,
+        dueAtMs: nowMs + (r.dueAtEpochMs - epochNowMs),
+      });
+    }
+    this.reminders.sort((a, b) => a.dueAtMs - b.dueAtMs);
+    this.nextId = maxId + 1;
+
+    if (
+      (stored.activePhase === 'focus' || stored.activePhase === 'break') &&
+      typeof stored.phaseEndsAtEpochMs === 'number' &&
+      stored.phaseEndsAtEpochMs > epochNowMs
+    ) {
+      this.phase = stored.activePhase;
+      this.round = Math.max(1, stored.round || 1);
+      this.phaseEndsAtMs = nowMs + (stored.phaseEndsAtEpochMs - epochNowMs);
+    } else {
+      this.phase = 'idle';
+      this.round = 0;
+      this.phaseEndsAtMs = 0;
+    }
   }
 }

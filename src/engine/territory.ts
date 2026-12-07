@@ -3,6 +3,7 @@
  * spot where they usually rest. When one spider strays into another's ground they size
  * each other up: the stronger one displays (raised front legs) and, if needed, charges a
  * step; the weaker one backs off. Nobody gets hurt: this is a pet app, so no cannibalism.
+ * Peaceful jumping spiders that meet briefly can share a friendly dance instead of fighting.
  * Pure and clock-injected; the overlay feeds it every spider and applies the outcome.
  */
 export interface TerritorySpider {
@@ -22,6 +23,39 @@ export interface TerritorySpider {
   webRadius: number;
   /** False while busy (eating, molting, weaving, riding...): it neither starts nor joins a clash. */
   available: boolean;
+  /** Optional species id so peaceful jumping spiders can share a friendly greeting. */
+  species?: 'jumping' | 'wolf' | 'black_widow';
+}
+
+export interface FriendlyMeeting {
+  aId: string;
+  bId: string;
+}
+
+/**
+ * Peaceful jumping spiders passing each other away from webs/eggs do a short greeting
+ * dance instead of squaring up. Uses the same cooldown map so meets never spam.
+ */
+export function findFriendlyGreeting(
+  spiders: readonly TerritorySpider[],
+  lastMeet: Map<string, number>,
+  nowSec: number,
+): FriendlyMeeting | null {
+  for (let i = 0; i < spiders.length; i++) {
+    const a = spiders[i];
+    if (!a.available || a.species !== 'jumping' || a.guardingEgg || a.webRadius > 0) continue;
+    for (let j = i + 1; j < spiders.length; j++) {
+      const b = spiders[j];
+      if (!b.available || b.species !== 'jumping' || b.guardingEgg || b.webRadius > 0) continue;
+      if (Math.abs(a.scale - b.scale) > 0.35) continue;
+      if (Math.hypot(a.x - b.x, a.y - b.y) > 95) continue;
+      const key = `greet|${a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`}`;
+      if (nowSec - (lastMeet.get(key) ?? -Infinity) < CLASH_COOLDOWN_SEC * 2) continue;
+      lastMeet.set(key, nowSec);
+      return { aId: a.id, bId: b.id };
+    }
+  }
+  return null;
 }
 
 export interface Clash {

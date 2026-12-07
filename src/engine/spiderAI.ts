@@ -17,6 +17,7 @@ import {
 import {
   type Activity,
   FOCUS_THRESHOLD,
+  isNightHour,
   isWeavingHour,
   pickActivity,
   scoreActivities,
@@ -44,6 +45,7 @@ export type SpiderState =
   | 'FREEZE'
   | 'FLEE'
   | 'WEAVE_WEB'
+  | 'BUILD_HOME'
   | 'HUNT_PREY'
   | 'WRAP_PREY'
   | 'FEED'
@@ -51,6 +53,9 @@ export type SpiderState =
   | 'RAPPEL'
   | 'COMPANION_PERCH'
   | 'HAPPY_DANCE'
+  | 'CURIOUS_WAVE'
+  | 'GIFT_USER'
+  | 'FOLLOW_MOTHER'
   | 'CURL_SLEEP'
   | 'SPIN_EGG_SAC'
   | 'GUARD_EGG'
@@ -71,6 +76,8 @@ export interface PreyTarget {
   feedProgress?: number;
   /** Pet currently wrapping or eating it; others leave it alone until released. */
   handlerId?: string | null;
+  /** True when explicitly dropped by the user (Bait / Ctrl+Alt+F). */
+  userDropped?: boolean;
 }
 
 export interface SpiderCallbacks {
@@ -87,7 +94,19 @@ export interface SpiderCallbacks {
   onRideStart?: (petId: string, x: number, y: number) => void;
   /** The cursor chased the spider away (costs a little trust). */
   onCursorScare?: (petId: string) => void;
+  /** Spider claimed/built its species-authentic home retreat in a screen nook. */
+  onHomeBuilt?: (petId: string, xNorm: number, yNorm: number) => void;
+  /** Trusting spider offered a silk dewdrop gift beside the cursor. */
+  onGiftUser?: (petId: string, x: number, y: number) => void;
+  /** Playful curious wave toward the resting cursor. */
+  onCuriousWave?: (petId: string, x: number, y: number) => void;
 }
+
+/** At or above this fullness the spider stops hunting autonomous bugs until hunger drops below HUNGRY_RESUME_THRESHOLD. */
+export const FULL_SATIETY_THRESHOLD = 0.78;
+export const HUNGRY_RESUME_THRESHOLD = 0.68;
+/** Biological digestion (~15-25 min fullness after a meal) instead of constant frantic eating. */
+export const DIGESTION_RATE_PER_SEC = 0.00085;
 
 /** Close enough to a weave site's first anchor to start spinning (spiders keep a 24 px screen margin). */
 const WEAVE_ARRIVE_RADIUS = 36;
@@ -159,7 +178,8 @@ export class SpiderBrain {
   pitch = 0;
   roll = 0;
   headTilt = 0;
-  fullness = 0.25;
+  fullness = 0.6;
+  private sated = false;
 
   private stateTimer = 0;
   private targetPos: Vec3 = { x: 400, y: 400, z: 0 };
@@ -188,6 +208,16 @@ export class SpiderBrain {
   private fleePlannedFrom: { x: number; y: number } | null = null;
   /** Web site the spider is walking to before it starts spinning. */
   private pendingWeaveSite: WebSite | null = null;
+  /** Home nook the spider is walking to before building its retreat/den. */
+  private pendingHomeGoal: { x: number; y: number } | null = null;
+  private homeCommitEmitted = false;
+  /** Cooldowns and state for lovable interactions. */
+  private waveCooldownSec = 10;
+  private waveSparkEmitted = false;
+  private giftCooldownSec = 90;
+  private giftDelivered = false;
+  /** Mother's live world coordinates when this pet is a spiderling. */
+  private motherPos: { x: number; y: number } | null = null;
   /** The web this spider built most recently; it rests on it and rebuilds when it is gone. */
   private ownWebId: number | null = null;
   /** Walking over because the user called it; rewarded once on arrival. */
@@ -229,11 +259,45 @@ export class SpiderBrain {
     this.pos = { ...initialPos };
     this.targetPos = { ...initialPos };
     this.home = { x: initialPos.x, y: initialPos.y };
+    const h = typeof pet.hunger === 'number' && Number.isFinite(pet.hunger) ? pet.hunger : 75;
+    // Pets saved right after a full meal (>95%) wake up sated; others start peckish enough for 1-2 meals.
+    this.fullness = h >= 95 ? 0.88 : Math.max(0.25, Math.min(0.62, h * 0.0075));
+    this.sated = this.fullness >= FULL_SATIETY_THRESHOLD;
     this.rngState = seed >>> 0 || 42;
     this.rig.setGrowthScale(pet.scale);
     this.rig.scheduler.resetAllFeet(this.pos, this.heading);
     this.transitionTo('WANDER', 2.2);
     this.pickRandomWanderTarget(1600, 900);
+  }
+
+  /** True when the spider is comfortably full and has paused hunting. */
+  get isSated(): boolean {
+    return this.sated;
+  }
+
+  /** Updates mother's coordinates for spiderlings so they can tag along fondly. */
+  setMotherPosition(pos: { x: number; y: number } | null): void {
+    this.motherPos = pos;
+  }
+
+  /** Triggers a brief happy celebration dance (e.g. Pomodoro break or friendly jumping greeting). */
+  triggerCelebrate(duration = 2.6): void {
+    if (SpiderBrain.CALL_INTERRUPTIBLE_STATES.has(this.state)) {
+      this.transitionTo('HAPPY_DANCE', duration);
+    }
+  }
+
+  /** Sends this spider to claim and build a fresh species-authentic home nook. */
+  triggerBuildHome(world: WindowWorld): boolean {
+    const spot = this.pickHomeSpot(world);
+    const estSec =
+      Math.hypot(spot.x - this.pos.x, spot.y - this.pos.y) /
+      Math.max(40, this.spec.walkSpeed * this.pet.scale);
+    this.transitionTo('WANDER', Math.max(14.0, estSec + 5.0));
+    this.pendingHomeGoal = spot;
+    this.homeCommitEmitted = false;
+    this.targetPos = { x: spot.x, y: spot.y, z: 0 };
+    return true;
   }
 
   /** Where the user is typing right now (around the text cursor), or null. */
@@ -284,14 +348,35 @@ export class SpiderBrain {
     return this.pet.personality ?? NEUTRAL_PERSONALITY;
   }
 
-  /** Centre of its territory: its web's hub, else where it usually rests. */
-  territoryHome(webs: WebSystem): { x: number; y: number; webRadius: number } {
+  /** Centre of its territory: its web's hub, claimed permanent home, else where it usually rests. */
+  territoryHome(webs: WebSystem, screenW = 1707, screenH = 960): { x: number; y: number; webRadius: number } {
     const web = this.hasIntactOwnWeb(webs) ? webs.webs.find((w) => w.id === this.ownWebId) : undefined;
     if (web) {
       const hub = web.nodes[web.hubIndex];
       return { x: hub.x, y: hub.y, webRadius: web.radius };
     }
+    if (typeof this.pet.homeXNorm === 'number' && typeof this.pet.homeYNorm === 'number') {
+      return {
+        x: this.pet.homeXNorm * screenW,
+        y: this.pet.homeYNorm * screenH,
+        webRadius: 0,
+      };
+    }
     return { x: this.home.x, y: this.home.y, webRadius: 0 };
+  }
+
+  private pickHomeSpot(world: WindowWorld): { x: number; y: number } {
+    const sw = Math.max(400, world.screenW);
+    const sh = Math.max(300, world.screenH);
+    const hadHomeLeft = typeof this.pet.homeXNorm === 'number' && this.pet.homeXNorm < 0.5;
+    const leftSide =
+      typeof this.pet.homeXNorm === 'number' ? !hadHomeLeft : this.pos.x < sw * 0.5;
+    const marginX = 56 + this.rand() * 90;
+    const x = leftSide ? marginX : sw - marginX;
+    // Jumping spiders pick high corner silk-tent spots; wolf spiders claim ground-level corner dens; widows prefer upper corners.
+    const topBand = this.spec.id === 'jumping' || (this.spec.id === 'black_widow' && this.rand() < 0.7);
+    const y = topBand ? sh - (58 + this.rand() * 82) : 52 + this.rand() * 72;
+    return { x, y };
   }
 
   /** May take part in a territorial clash now (not while eating, molting, weaving, riding...). */
@@ -335,6 +420,18 @@ export class SpiderBrain {
     this.state = next;
     this.stateTimer = duration;
     this.pendingWeaveSite = null;
+    if (next !== 'WANDER') {
+      this.pendingHomeGoal = null;
+    }
+    if (next === 'BUILD_HOME') {
+      this.homeCommitEmitted = false;
+    }
+    if (next === 'CURIOUS_WAVE') {
+      this.waveSparkEmitted = false;
+    }
+    if (next === 'GIFT_USER') {
+      this.giftDelivered = false;
+    }
     this.answeringCall = false;
     if (this.handledPrey && next !== 'WRAP_PREY' && next !== 'FEED') {
       // Interrupted mid-meal: the half-wrapped cocoon stays put and is picked up again later.
@@ -566,11 +663,18 @@ export class SpiderBrain {
     // Up to 25 fps worth of step: the overlay runs at 30 fps when calm (see framePacing).
     const safeDt = Math.min(0.04, Math.max(0.001, dt));
     this.timeSec += safeDt;
-    this.fullness = Math.max(0.05, this.fullness - safeDt * 0.012 * traitScale(this.traits.appetite, 0.4));
+    this.fullness = Math.max(0.05, this.fullness - safeDt * DIGESTION_RATE_PER_SEC * traitScale(this.traits.appetite, 0.35));
+    if (this.fullness >= FULL_SATIETY_THRESHOLD) {
+      this.sated = true;
+    } else if (this.fullness <= HUNGRY_RESUME_THRESHOLD) {
+      this.sated = false;
+    }
     this.stateTimer -= safeDt;
     if (this.petCooldownSec > 0) this.petCooldownSec = Math.max(0, this.petCooldownSec - safeDt);
     if (this.fleeCooldownSec > 0) this.fleeCooldownSec = Math.max(0, this.fleeCooldownSec - safeDt);
     if (this.rideCooldownSec > 0) this.rideCooldownSec = Math.max(0, this.rideCooldownSec - safeDt);
+    if (this.waveCooldownSec > 0) this.waveCooldownSec = Math.max(0, this.waveCooldownSec - safeDt);
+    if (this.giftCooldownSec > 0) this.giftCooldownSec = Math.max(0, this.giftCooldownSec - safeDt);
 
     // Spring-damper vertical body suspension for natural landing/step bounce
     const springForce = -110 * this.bodyVerticalOffset - 14 * this.bodyVerticalVel;
@@ -618,9 +722,12 @@ export class SpiderBrain {
       this.state !== 'POUNCE' &&
       this.state !== 'MOLT' &&
       this.state !== 'RAPPEL' &&
+      this.state !== 'BUILD_HOME' &&
       this.state !== 'WRAP_PREY' &&
       this.state !== 'FEED' &&
       this.state !== 'HAPPY_DANCE' &&
+      this.state !== 'CURIOUS_WAVE' &&
+      this.state !== 'GIFT_USER' &&
       this.state !== 'MORNING_GREET' &&
       this.state !== 'SPIN_EGG_SAC'
     ) {
@@ -713,6 +820,9 @@ export class SpiderBrain {
       let bestScore = Infinity;
       for (const p of preys) {
         if (p.consumed || (p.handlerId && p.handlerId !== this.pet.id)) continue;
+        const alreadyStarted = (p.wrapProgress ?? 0) > 0 || (p.feedProgress ?? 0) > 0;
+        // Sated spiders ignore wandering/trapped autonomous bugs (user-dropped treats still appeal unless >92% full).
+        if (this.sated && !alreadyStarted && !(p.userDropped && this.fullness < 0.92)) continue;
         const d = Math.hypot(p.x - this.pos.x, p.y - this.pos.y);
         // A cocoon it already started is its stored meal: it goes back for it first.
         const cocoon = (p.wrapProgress ?? 0) > 0;
@@ -724,8 +834,12 @@ export class SpiderBrain {
       }
       const huntChance =
         0.25 * (0.4 + config.aggression) * traitScale(this.traits.appetite, 0.5) * this.huntingHourFactor();
-      const sure = bestPrey && (bestPrey.trapped || (bestPrey.wrapProgress ?? 0) > 0);
-      if (bestPrey && (sure || this.rand() < huntChance)) {
+      const sure =
+        bestPrey &&
+        (bestPrey.trapped ||
+          (bestPrey.wrapProgress ?? 0) > 0 ||
+          (bestPrey.userDropped && this.fullness < 0.92));
+      if (bestPrey && (sure || (!this.sated && this.rand() < huntChance))) {
         this.targetPreyId = bestPrey.id;
         this.transitionTo('HUNT_PREY', 6.5);
       }
@@ -738,8 +852,11 @@ export class SpiderBrain {
     let happyDance = false;
     let sleeping = false;
 
-    if (this.state === 'IDLE_BREATHE' || this.state === 'CURL_SLEEP') {
-      // Its resting spot becomes "home" over a few minutes of resting.
+    if (
+      (this.state === 'IDLE_BREATHE' || this.state === 'CURL_SLEEP') &&
+      typeof this.pet.homeXNorm !== 'number'
+    ) {
+      // Until a spider claims its permanent home, its resting spot drifts slowly around it.
       this.home.x += (this.pos.x - this.home.x) * safeDt * 0.02;
       this.home.y += (this.pos.y - this.home.y) * safeDt * 0.02;
     }
@@ -816,7 +933,13 @@ export class SpiderBrain {
         this.pos.z += (0 - this.pos.z) * perFrame(0.2, safeDt);
         this.steerToward(this.targetPos.x, this.targetPos.y, desiredSpeed, safeDt);
         const rem = Math.hypot(this.targetPos.x - this.pos.x, this.targetPos.y - this.pos.y);
-        if (this.pendingWeaveSite && rem < WEAVE_ARRIVE_RADIUS) {
+        if (this.pendingHomeGoal && rem < 28) {
+          this.pendingHomeGoal = null;
+          this.transitionTo('BUILD_HOME', 3.0);
+        } else if (this.pendingHomeGoal && this.stateTimer <= 0) {
+          this.pendingHomeGoal = null;
+          this.chooseNextActivity(world, webs, cursor, config, eggs);
+        } else if (this.pendingWeaveSite && rem < WEAVE_ARRIVE_RADIUS) {
           // Windows may have moved on the way: re-survey and spin only if the planned spot still holds silk.
           const planned = this.pendingWeaveSite;
           const blocked = this.blockedWebSpots(webs);
@@ -1023,7 +1146,8 @@ export class SpiderBrain {
           prey.feedProgress = Math.max(prey.feedProgress ?? 0, Math.min(1, 1 - this.stateTimer / this.feedDuration));
           if (this.stateTimer <= 0) {
             prey.consumed = true;
-            this.fullness = Math.min(1, this.fullness + 0.45);
+            this.fullness = Math.min(1, this.fullness + 0.48);
+            this.sated = this.fullness >= FULL_SATIETY_THRESHOLD;
             callbacks.onFeedBug?.(this.pet.id, prey.id, this.pos.x, this.pos.y);
             prey.handlerId = null;
             this.handledPrey = null;
@@ -1232,6 +1356,97 @@ export class SpiderBrain {
         }
         break;
       }
+
+      case 'BUILD_HOME': {
+        if (this.buildsCaptureWebs || this.spec.id === 'jumping') {
+          webSpinning = true;
+        } else {
+          crouching = true;
+        }
+        const orbitA = this.timeSec * 2.6;
+        this.vel.x = Math.cos(orbitA) * 26;
+        this.vel.y = Math.sin(orbitA) * 26;
+        this.pos.x += this.vel.x * safeDt;
+        this.pos.y += this.vel.y * safeDt;
+        this.heading = orbitA + Math.PI * 0.5;
+        if (this.stateTimer <= 0.6 && !this.homeCommitEmitted) {
+          this.homeCommitEmitted = true;
+          const xNorm = Math.max(0.05, Math.min(0.95, this.pos.x / Math.max(100, world.screenW)));
+          const yNorm = Math.max(0.05, Math.min(0.95, this.pos.y / Math.max(100, world.screenH)));
+          this.pet.homeXNorm = xNorm;
+          this.pet.homeYNorm = yNorm;
+          this.home = { x: this.pos.x, y: this.pos.y };
+          callbacks.onHomeBuilt?.(this.pet.id, xNorm, yNorm);
+          callbacks.onSilkPluck?.(this.pos.x, this.pos.y, 0.7);
+        }
+        if (this.stateTimer <= 0) {
+          this.transitionTo('IDLE_BREATHE', 2.4);
+        }
+        break;
+      }
+
+      case 'CURIOUS_WAVE': {
+        grooming = true;
+        this.vel.x = 0;
+        this.vel.y = 0;
+        const lookA = Math.atan2(cursor.y - this.pos.y, cursor.x - this.pos.x);
+        this.heading = lerpAngle(this.heading, lookA, safeDt * 6);
+        this.headTilt = Math.sin(this.timeSec * 5.0) * (this.spec.id === 'jumping' ? 0.24 : 0.14);
+        if (!this.waveSparkEmitted && this.stateTimer < 1.4) {
+          this.waveSparkEmitted = true;
+          this.waveCooldownSec = 35;
+          callbacks.onCuriousWave?.(this.pet.id, this.pos.x, this.pos.y);
+        }
+        if (this.stateTimer <= 0) {
+          this.headTilt = 0;
+          this.transitionTo('IDLE_BREATHE', 1.8);
+        }
+        break;
+      }
+
+      case 'GIFT_USER': {
+        const goalX = Math.max(48, Math.min(world.screenW - 48, cursor.x + (this.pos.x < cursor.x ? -82 : 82)));
+        const goalY = Math.max(48, Math.min(world.screenH - 48, cursor.y - 24));
+        const gap = Math.hypot(goalX - this.pos.x, goalY - this.pos.y);
+        if (!this.giftDelivered && gap > 24) {
+          this.steerToward(goalX, goalY, this.spec.walkSpeed * 1.05 * this.pet.scale, safeDt);
+        } else {
+          happyDance = true;
+          this.vel.x = 0;
+          this.vel.y = 0;
+          const lookA = Math.atan2(cursor.y - this.pos.y, cursor.x - this.pos.x);
+          this.heading = lerpAngle(this.heading, lookA, safeDt * 6);
+          if (!this.giftDelivered) {
+            this.giftDelivered = true;
+            this.giftCooldownSec = 780 + this.rand() * 300;
+            callbacks.onAffectionMotes?.(this.pos.x, this.pos.y, '#67e8f9');
+            callbacks.onGiftUser?.(this.pet.id, this.pos.x, this.pos.y);
+          }
+        }
+        if (this.stateTimer <= 0) {
+          this.transitionTo('IDLE_BREATHE', 2.0);
+        }
+        break;
+      }
+
+      case 'FOLLOW_MOTHER': {
+        if (!this.motherPos) {
+          this.transitionTo('IDLE_BREATHE', 1.4);
+          break;
+        }
+        const rem = Math.hypot(this.motherPos.x - this.pos.x, this.motherPos.y - this.pos.y);
+        if (rem > 52) {
+          this.steerToward(this.motherPos.x, this.motherPos.y, this.spec.walkSpeed * 0.92 * this.pet.scale, safeDt);
+        } else {
+          this.vel.x = 0;
+          this.vel.y = 0;
+          this.heading = lerpAngle(this.heading, Math.atan2(this.motherPos.y - this.pos.y, this.motherPos.x - this.pos.x), safeDt * 5);
+        }
+        if (this.stateTimer <= 0) {
+          this.transitionTo('IDLE_BREATHE', 2.2);
+        }
+        break;
+      }
     }
 
     const margin = 24;
@@ -1369,6 +1584,8 @@ export class SpiderBrain {
     'PEEK_BEHIND',
     'COMPANION_PERCH',
     'CURL_SLEEP',
+    'CURIOUS_WAVE',
+    'FOLLOW_MOTHER',
     'FREEZE',
   ]);
 
@@ -1382,6 +1599,8 @@ export class SpiderBrain {
     'FLEE',
     'HUNT_PREY',
     'COMPANION_PERCH',
+    'CURIOUS_WAVE',
+    'FOLLOW_MOTHER',
     'CURL_SLEEP',
   ]);
 
@@ -1393,6 +1612,7 @@ export class SpiderBrain {
     'THREAT_DISPLAY',
     'RIDE_CURSOR',
     'WEAVE_WEB',
+    'BUILD_HOME',
     'RAPPEL',
     'POUNCE',
     // Running from the cursor, closing in on prey, or following a window edge: stopping or
@@ -1439,10 +1659,16 @@ export class SpiderBrain {
   ): void {
     const ownWeb = this.hasIntactOwnWeb(webs) ? webs.webs.find((w) => w.id === this.ownWebId) : undefined;
     const hub = ownWeb ? ownWeb.nodes[ownWeb.hubIndex] : undefined;
+    const homePos =
+      typeof this.pet.homeXNorm === 'number' && typeof this.pet.homeYNorm === 'number'
+        ? { x: this.pet.homeXNorm * world.screenW, y: this.pet.homeYNorm * world.screenH }
+        : null;
     const ledge = config.windowClimbing ? world.findNearestLedge(this.pos.x, this.pos.y, 380) : null;
     const peek = config.windowPeeking ? world.findPeekSpot(this.pos.x, this.pos.y, 400) : null;
     const egg = eggs.find((e) => e.motherPetId === this.pet.id);
     const webCap = Math.max(1, Math.round(config.webDensity * 4));
+    const needsHome =
+      homePos === null && (this.buildsCaptureWebs ? !ownWeb && !config.webWeaving : true);
 
     const scored = scoreActivities({
       stage: this.pet.stage ?? 'adult',
@@ -1467,6 +1693,14 @@ export class SpiderBrain {
         webs.webs.length < webCap,
       distToOwnHub: hub ? Math.hypot(hub.x - this.pos.x, hub.y - this.pos.y) : null,
       peckish: 1 - this.fullness,
+      sated: this.sated,
+      distToHome: homePos ? Math.hypot(homePos.x - this.pos.x, homePos.y - this.pos.y) : null,
+      needsHome,
+      canGift: this.giftCooldownSec <= 0,
+      distToMother:
+        this.pet.stage === 'spiderling' && this.motherPos
+          ? Math.hypot(this.motherPos.x - this.pos.x, this.motherPos.y - this.pos.y)
+          : null,
     });
     const activity: Activity = pickActivity(scored, () => this.rand());
     const laziness = this.traits.laziness;
@@ -1501,6 +1735,37 @@ export class SpiderBrain {
         break;
       case 'weave_web':
         if (this.triggerWeaveWeb(world, webs)) return;
+        break;
+      case 'build_home':
+        if (this.triggerBuildHome(world)) return;
+        break;
+      case 'go_home':
+        if (homePos) {
+          this.targetPos = { x: homePos.x, y: homePos.y, z: 0 };
+          this.transitionTo('WANDER', 8.0);
+          return;
+        }
+        break;
+      case 'rest_at_home':
+        this.transitionTo(
+          this.sated && (this.rand() < 0.35 || isNightHour(this.hourOfDay())) ? 'CURL_SLEEP' : 'IDLE_BREATHE',
+          4.0 + this.rand() * 3.5,
+        );
+        return;
+      case 'curious_wave':
+        if (this.waveCooldownSec <= 0) {
+          this.transitionTo('CURIOUS_WAVE', 2.0);
+          return;
+        }
+        break;
+      case 'gift_user':
+        this.transitionTo('GIFT_USER', 8.5);
+        return;
+      case 'follow_mother':
+        if (this.motherPos) {
+          this.transitionTo('FOLLOW_MOTHER', 4.5);
+          return;
+        }
         break;
       case 'go_to_web':
         if (hub) {

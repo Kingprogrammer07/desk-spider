@@ -34,6 +34,11 @@ function defaultConfig(): AppConfig {
     speechBubbles: true,
     aiProvider: 'gemini',
     aiModel: '',
+    quietHours: true,
+    focusMinutes: 25,
+    breakMinutes: 5,
+    assistantOverlay: true,
+    aiSaveHistory: true,
   };
 }
 
@@ -630,5 +635,97 @@ describe('Biological Spider AI State Machine', () => {
     expect(resident.canClash('laser')).toBe(false);
     rigA.dispose();
     rigB.dispose();
+  });
+
+  it('stops hunting autonomous bugs once sated and digests gradually back to hungry', () => {
+    const spec = getSpeciesSpec('jumping');
+    const rig = new SpiderRig(spec, { x: 400, y: 400, z: 0 }, 0);
+    const fullPet = { ...defaultPet(), hunger: 98 };
+    const brain = new SpiderBrain(fullPet, spec, rig, { x: 400, y: 400, z: 0 }, 17);
+    expect(brain.isSated).toBe(true);
+
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const ambientBug: PreyTarget = { id: 91, x: 430, y: 400, z: 0, trapped: false, consumed: false };
+
+    for (let i = 0; i < 60; i++) {
+      brain.update(0.02, world, webs, { x: 1400, y: 800, vx: 0, vy: 0 }, 0, null, [ambientBug], defaultConfig(), 'passive');
+    }
+    expect(brain.state).not.toBe('HUNT_PREY');
+    expect(ambientBug.consumed).toBe(false);
+
+    // After sustained digestion (>300s), hunger drops below HUNGRY_RESUME_THRESHOLD and hunting resumes
+    for (let i = 0; i < 12_000 && brain.isSated; i++) {
+      brain.update(0.04, world, webs, { x: 1400, y: 800, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+    }
+    expect(brain.isSated).toBe(false);
+    rig.dispose();
+  });
+
+  it('claims a permanent species home corner without creating capture webs for jumping or wolf', () => {
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const onHomeBuilt = vi.fn();
+
+    for (const species of ['jumping', 'wolf'] as const) {
+      const spec = getSpeciesSpec(species);
+      const rig = new SpiderRig(spec, { x: 200, y: 500, z: 0 }, 0);
+      const brain = new SpiderBrain(
+        { ...defaultPet(), id: `home-${species}`, species, hunger: 98 },
+        spec,
+        rig,
+        { x: 200, y: 500, z: 0 },
+        5,
+      );
+      brain.triggerBuildHome(world);
+      for (let i = 0; i < 500 && !onHomeBuilt.mock.calls.some((c) => c[0] === brain.pet.id); i++) {
+        brain.update(0.03, world, webs, { x: 1200, y: 500, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive', {
+          onHomeBuilt,
+        });
+      }
+      expect(webs.webs).toHaveLength(0);
+      expect(typeof brain.pet.homeXNorm).toBe('number');
+      expect(typeof brain.pet.homeYNorm).toBe('number');
+      rig.dispose();
+    }
+    expect(onHomeBuilt).toHaveBeenCalledTimes(2);
+  });
+
+  it('performs endearing curious wave, gift delivery, and spiderling mother-following', () => {
+    const spec = getSpeciesSpec('jumping');
+    const rig = new SpiderRig(spec, { x: 500, y: 500, z: 0 }, 0);
+    const brain = new SpiderBrain({ ...defaultPet(), trust: 65, hunger: 98 }, spec, rig, { x: 500, y: 500, z: 0 }, 8);
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const onCuriousWave = vi.fn();
+    const onGiftUser = vi.fn();
+
+    brain.transitionTo('CURIOUS_WAVE', 2.0);
+    for (let i = 0; i < 80; i++) {
+      brain.update(0.025, world, webs, { x: 640, y: 500, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive', {
+        onCuriousWave,
+      });
+    }
+    expect(onCuriousWave).toHaveBeenCalledTimes(1);
+
+    brain.transitionTo('GIFT_USER', 5.0);
+    for (let i = 0; i < 160 && onGiftUser.mock.calls.length === 0; i++) {
+      brain.update(0.025, world, webs, { x: 640, y: 500, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive', {
+        onGiftUser,
+      });
+    }
+    expect(onGiftUser).toHaveBeenCalledTimes(1);
+
+    brain.setMotherPosition({ x: 900, y: 500 });
+    brain.transitionTo('FOLLOW_MOTHER', 4.0);
+    const startDist = Math.hypot(900 - brain.pos.x, 500 - brain.pos.y);
+    for (let i = 0; i < 80; i++) {
+      brain.update(0.025, world, webs, { x: 100, y: 100, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+    }
+    expect(Math.hypot(900 - brain.pos.x, 500 - brain.pos.y)).toBeLessThan(startDist - 40);
+    rig.dispose();
   });
 });

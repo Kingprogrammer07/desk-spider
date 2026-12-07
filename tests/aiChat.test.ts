@@ -60,6 +60,7 @@ describe('AI error codes are translated', () => {
     'err.ai_unsupported',
     'err.ai_quota',
     'err.ai_cut_off',
+    'err.ai_local_offline',
   ] as const;
   it.each(codes)('%s has uz/en/ru text', (code) => {
     for (const dict of [uz, en, ru]) expect(dict[code].length).toBeGreaterThan(5);

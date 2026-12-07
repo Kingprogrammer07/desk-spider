@@ -72,6 +72,33 @@ describe('AssistantTimers', () => {
     a.apply({ op: 'pomodoro_start' }, 0);
     expect(a.snapshot(60_000).remainingSec).toBe((FOCUS_MINUTES - 1) * 60);
   });
+
+  it('supports custom pomodoro durations and exports/restores across restarts', () => {
+    const a = new AssistantTimers();
+    a.setDurations(50, 10);
+    a.apply({ op: 'pomodoro_start' }, 1000);
+    a.apply({ op: 'reminder_add', text: 'Stand up', minutes: 15 }, 1000);
+    const saved = a.exportState(1000, 1_700_000_000_000);
+    expect(saved.activePhase).toBe('focus');
+    expect(saved.reminders).toHaveLength(1);
+
+    const b = new AssistantTimers();
+    b.restoreState(
+      {
+        ...saved,
+        reminders: [
+          ...saved.reminders,
+          { id: 99, text: 'Already expired', dueAtEpochMs: 1_699_999_000_000 },
+        ],
+      },
+      5000,
+      1_700_000_060_000,
+    );
+    const snap = b.snapshot(5000);
+    expect(snap.phase).toBe('focus');
+    expect(snap.remainingSec).toBe(49 * 60);
+    expect(snap.reminders.map((r) => r.text)).toEqual(['Stand up']);
+  });
 });
 
 describe('formatClock', () => {

@@ -82,6 +82,9 @@ export interface PetProfile {
   parentName?: string | null;
   /** Mother's pet id (family tree); null for founders and older configs. */
   parentId?: string | null;
+  /** Last settled home position (normalized 0.04..0.96); null before first home is claimed. */
+  homeXNorm?: number | null;
+  homeYNorm?: number | null;
   ageDays: number;
   careStreakDays: number;
   lastActiveDate: string;
@@ -120,10 +123,32 @@ export interface AppConfig {
   aiProvider: AiProvider;
   /** Model id override for the AI chat; empty means the provider's default. */
   aiModel: string;
+  /** Gently lower sound output during night quiet hours (22:00-08:00). */
+  quietHours: boolean;
+  /** Customizable Pomodoro durations (minutes). */
+  focusMinutes: number;
+  breakMinutes: number;
+  /** Show a tiny lightweight desktop pill while Pomodoro is active. */
+  assistantOverlay: boolean;
+  /** Save per-spider AI chat turns locally on disk (clearable, control window only). */
+  aiSaveHistory: boolean;
 }
 
 /** Mirrors `AiProvider` in src-tauri/src/ai/mod.rs. */
-export type AiProvider = 'gemini' | 'openai' | 'anthropic';
+export type AiProvider = 'gemini' | 'openai' | 'anthropic' | 'ollama';
+
+export interface StoredReminder {
+  id: number;
+  text: string;
+  dueAtEpochMs: number;
+}
+
+export interface StoredAssistantState {
+  reminders: StoredReminder[];
+  activePhase: 'idle' | 'focus' | 'break';
+  phaseEndsAtEpochMs: number | null;
+  round: number;
+}
 
 export interface DesktopWindow {
   id: number;

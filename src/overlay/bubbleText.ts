@@ -37,6 +37,12 @@ export function bubbleText(event: BubbleEvent, pet: PetProfile, ctx: BubbleConte
       return t('bubble.territoryWin');
     case 'territory_yield':
       return t('bubble.territoryYield');
+    case 'gift':
+      return t('bubble.gift');
+    case 'home_built':
+      return t('bubble.homeBuilt');
+    case 'friend_meet':
+      return t('bubble.friendMeet');
     case 'fact': {
       // A fact about the speaker's own species, so it reads as the spider talking about itself.
       const science = SPIDER_SCIENCE[pet.species];

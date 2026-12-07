@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
+use super::history;
 use super::keystore::{self, KeyState};
-use super::{bubble_excerpt, clip_reply, effective_model, http, persona_prompt, providers, validate_turns, AiProvider, ChatTurn};
+use super::{bubble_excerpt, clip_reply, effective_model, http, persona_prompt, providers, validate_turns, AiProvider, ChatRole, ChatTurn};
 use crate::settings::SettingsState;
 
 /// Least time between two chat requests: a runaway UI loop cannot burn the user's quota.
@@ -83,7 +84,11 @@ pub fn ai_status(window: WebviewWindow, settings: State<'_, SettingsState>) -> R
         .iter()
         .map(|&provider| AiProviderStatus {
             provider,
-            key: keystore::key_state(&dir, provider),
+            key: if provider.requires_key() {
+                keystore::key_state(&dir, provider)
+            } else {
+                KeyState::Saved
+            },
             default_model: provider.default_model(),
         })
         .collect())
@@ -97,13 +102,41 @@ pub fn ai_set_key(
     key: String,
 ) -> Result<(), String> {
     require_control(&window)?;
+    if !provider.requires_key() {
+        return Ok(());
+    }
     keystore::save_key(&keystore::key_dir(&settings.path), provider, &key)
 }
 
 #[tauri::command(async)]
 pub fn ai_clear_key(window: WebviewWindow, settings: State<'_, SettingsState>, provider: AiProvider) -> Result<(), String> {
     require_control(&window)?;
+    if !provider.requires_key() {
+        return Ok(());
+    }
     keystore::clear_key(&keystore::key_dir(&settings.path), provider)
+}
+
+#[tauri::command(async)]
+pub fn ai_load_history(
+    window: WebviewWindow,
+    settings: State<'_, SettingsState>,
+    pet_id: String,
+) -> Result<Vec<ChatTurn>, String> {
+    require_control(&window)?;
+    let dir = keystore::key_dir(&settings.path);
+    Ok(history::load_history(&dir, &pet_id))
+}
+
+#[tauri::command(async)]
+pub fn ai_clear_history(
+    window: WebviewWindow,
+    settings: State<'_, SettingsState>,
+    pet_id: String,
+) -> Result<(), String> {
+    require_control(&window)?;
+    let dir = keystore::key_dir(&settings.path);
+    history::clear_history(&dir, &pet_id)
 }
 
 /// Sends the conversation to `provider` as the given spider and returns its reply. The
@@ -125,28 +158,48 @@ pub async fn ai_chat(
     require_control(&window)?;
     let turns = validate_turns(turns)?;
     let model = effective_model(provider, &model);
-    let system = {
+    let (system, save_hist) = {
         let cfg = settings.config.lock().unwrap();
         let pet = cfg
             .pets
             .iter()
             .find(|p| p.id == pet_id)
             .ok_or_else(|| "err.pet_not_found".to_string())?;
-        persona_prompt(pet, cfg.language)
+        (persona_prompt(pet, cfg.language), cfg.ai_save_history)
     };
     let _busy = start_request(&ai, Instant::now())?;
 
     // Key decryption, the HTTP exchange and parsing all block: keep them off the runtime.
     let key_dir = keystore::key_dir(&settings.path);
+    let turns_for_call = turns.clone();
     let reply = tauri::async_runtime::spawn_blocking(move || {
-        let key = keystore::load_key(&key_dir, provider)?.ok_or_else(|| "err.ai_no_key".to_string())?;
-        let call = providers::build_call(provider, &model, &key, &system, &turns);
+        let key = if provider.requires_key() {
+            keystore::load_key(&key_dir, provider)?.ok_or_else(|| "err.ai_no_key".to_string())?
+        } else {
+            String::new()
+        };
+        let call = providers::build_call(provider, &model, &key, &system, &turns_for_call);
         drop(key);
         http::send(provider, call)
     })
     .await
     .map_err(|_| "err.ai_unavailable".to_string())??;
     let reply = clip_reply(&reply);
+
+    if save_hist {
+        let mut updated_turns = turns;
+        updated_turns.push(ChatTurn {
+            role: ChatRole::Assistant,
+            text: reply.clone(),
+        });
+        let hist_dir = keystore::key_dir(&settings.path);
+        let pet_copy = pet_id.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            if let Err(err) = history::save_history(&hist_dir, &pet_copy, updated_turns) {
+                eprintln!("{{\"level\":\"warn\",\"event\":\"ai_history_save_failed\",\"error\":{err:?}}}");
+            }
+        });
+    }
 
     let say = PetSay {
         pet_id,

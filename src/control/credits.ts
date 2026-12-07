@@ -15,6 +15,7 @@ export const MODEL_CREDITS: readonly ModelCredit[] = [
   { model: 'Housefly (Musca domestica)', author: 'Schmoldt5000', license: 'CC BY 4.0' },
   { model: 'Giant Peacock Moth (Saturnia pyri)', author: 'eb78 / Muséum de Toulouse', license: 'CC BY-SA 4.0' },
   { model: 'Firefly', author: '1catalogue', license: 'CC BY 4.0' },
+  { model: 'Mosquito (procedural)', author: 'Desk Spider Pet Authors', license: 'CC0 (First-party)' },
 ];
 
 export function renderCredits(container: HTMLElement): void {

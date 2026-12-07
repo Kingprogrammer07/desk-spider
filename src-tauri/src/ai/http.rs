@@ -35,6 +35,32 @@ fn agent() -> &'static Agent {
     })
 }
 
+/// Strictly loopback-only HTTP agent used solely for `AiProvider::Ollama` (never external hosts).
+fn local_agent() -> &'static Agent {
+    static LOCAL_AGENT: OnceLock<Agent> = OnceLock::new();
+    LOCAL_AGENT.get_or_init(|| {
+        Agent::config_builder()
+            .https_only(false)
+            .max_redirects(0)
+            .timeout_global(Some(TIMEOUT))
+            .http_status_as_error(false)
+            .user_agent(concat!("DeskSpiderPet/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .into()
+    })
+}
+
+/// Only plain loopback endpoints (`http://127.0.0.1:...` or `http://localhost:...`) are permitted
+/// for local AI providers; non-loopback HTTP is rejected before opening any socket.
+pub fn is_loopback_http_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = host_port.split(':').next().unwrap_or("");
+    matches!(host, "127.0.0.1" | "localhost")
+}
+
 fn log_failure(provider: AiProvider, event: &str, status: u16, kind: &str) {
     eprintln!(
         "{{\"level\":\"warn\",\"event\":\"{event}\",\"provider\":\"{}\",\"status\":{status},\"kind\":\"{kind}\"}}",
@@ -44,8 +70,19 @@ fn log_failure(provider: AiProvider, event: &str, status: u16, kind: &str) {
 
 /// Makes the call and returns the reply text, or an `err.*` code.
 pub fn send(provider: AiProvider, call: HttpCall) -> Result<String, String> {
+    let client = if provider == AiProvider::Ollama {
+        if !is_loopback_http_url(&call.url) {
+            return Err("err.ai_bad_request".to_string());
+        }
+        local_agent()
+    } else {
+        if !call.url.starts_with("https://") {
+            return Err("err.ai_bad_request".to_string());
+        }
+        agent()
+    };
     let body = serde_json::to_vec(&call.body).map_err(|_| "err.ai_bad_request".to_string())?;
-    let mut request = agent().post(&call.url).header("content-type", "application/json");
+    let mut request = client.post(&call.url).header("content-type", "application/json");
     for (name, value) in &call.headers {
         request = request.header(*name, value);
     }
@@ -56,7 +93,11 @@ pub fn send(provider: AiProvider, call: HttpCall) -> Result<String, String> {
             _ => "transport",
         };
         log_failure(provider, "ai_request_failed", 0, kind);
-        "err.ai_network".to_string()
+        if provider == AiProvider::Ollama {
+            "err.ai_local_offline".to_string()
+        } else {
+            "err.ai_network".to_string()
+        }
     })?;
 
     let status = response.status().as_u16();
@@ -83,4 +124,18 @@ pub fn send(provider: AiProvider, call: HttpCall) -> Result<String, String> {
         return Err("err.ai_unavailable".to_string());
     }
     parse_reply(provider, &json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_http_url;
+
+    #[test]
+    fn only_loopback_http_is_allowed_for_local_ai() {
+        assert!(is_loopback_http_url("http://127.0.0.1:11434/v1/chat/completions"));
+        assert!(is_loopback_http_url("http://localhost:11434/v1/chat/completions"));
+        assert!(!is_loopback_http_url("http://192.168.1.10:11434/v1/chat/completions"));
+        assert!(!is_loopback_http_url("http://evil.com/127.0.0.1"));
+        assert!(!is_loopback_http_url("https://api.openai.com/v1/responses"));
+    }
 }

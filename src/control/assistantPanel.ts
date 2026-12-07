@@ -1,10 +1,21 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { AssistantCommand, AssistantSnapshot } from '../engine/assistantTimers';
 import { MAX_REMINDER_TEXT } from '../engine/assistantTimers';
+import type { AppConfig } from '../shared/types';
 import { t } from '../shared/i18n';
 import { logWarn } from '../shared/log';
 
 const MINUTE_CHOICES = [5, 10, 15, 30, 60, 120];
+export const POMODORO_PRESETS: ReadonlyArray<readonly [number, number]> = [
+  [15, 3],
+  [25, 5],
+  [50, 10],
+];
+
+export interface AssistantCardDeps {
+  getConfig(): AppConfig | null;
+  saveConfig(next: AppConfig): void;
+}
 
 /** "1:05:09" / "24:59" */
 export function formatClock(totalSec: number): string {
@@ -25,11 +36,17 @@ function send(cmd: AssistantCommand): void {
 /** Static markup of the helper card (built once per language). */
 export function assistantCardHtml(): string {
   const options = MINUTE_CHOICES.map((n) => `<option value="${n}">${t('assist.minutes', { n })}</option>`).join('');
+  const presets = POMODORO_PRESETS.map(
+    ([f, b]) => `<option value="${f}/${b}">${f} / ${b}</option>`,
+  ).join('');
   return `
     <p class="brand-sub" style="margin:0 0 8px;">${t('assist.pomodoroHint')}</p>
     <div class="assist-row">
       <span id="assist-phase" class="assist-phase"></span>
-      <button id="btn-pomodoro" type="button"></button>
+      <div class="assist-controls">
+        <select id="sel-pomodoro-preset" aria-label="${t('assist.presetLabel')}">${presets}</select>
+        <button id="btn-pomodoro" type="button"></button>
+      </div>
     </div>
     <div class="assist-form">
       <input id="inp-reminder" type="text" maxlength="${MAX_REMINDER_TEXT}" placeholder="${t('assist.reminderPlaceholder')}" />
@@ -40,10 +57,23 @@ export function assistantCardHtml(): string {
   `;
 }
 
-export function wireAssistantCard(getState: () => AssistantSnapshot | null): void {
+export function wireAssistantCard(
+  getState: () => AssistantSnapshot | null,
+  deps?: AssistantCardDeps,
+): void {
   document.getElementById('btn-pomodoro')!.onclick = () => {
     send({ op: getState()?.phase === 'idle' || !getState() ? 'pomodoro_start' : 'pomodoro_stop' });
   };
+  const preset = document.getElementById('sel-pomodoro-preset') as HTMLSelectElement | null;
+  if (preset && deps) {
+    preset.onchange = () => {
+      const cfg = deps.getConfig();
+      if (!cfg) return;
+      const [f, b] = preset.value.split('/').map(Number);
+      if (!Number.isFinite(f) || !Number.isFinite(b)) return;
+      deps.saveConfig({ ...cfg, focusMinutes: f, breakMinutes: b });
+    };
+  }
   const input = document.getElementById('inp-reminder') as HTMLInputElement;
   const add = () => {
     const text = input.value.trim();
@@ -62,10 +92,21 @@ export function wireAssistantCard(getState: () => AssistantSnapshot | null): voi
 }
 
 /** Updates the live parts of the card from the overlay's latest snapshot. */
-export function renderAssistantState(state: AssistantSnapshot | null): void {
+export function renderAssistantState(
+  state: AssistantSnapshot | null,
+  focusMinutes = 25,
+  breakMinutes = 5,
+): void {
   const phaseEl = document.getElementById('assist-phase');
   const btn = document.getElementById('btn-pomodoro');
   const list = document.getElementById('reminder-list');
+  const preset = document.getElementById('sel-pomodoro-preset') as HTMLSelectElement | null;
+  if (preset && document.activeElement !== preset) {
+    const key = `${focusMinutes}/${breakMinutes}`;
+    if (POMODORO_PRESETS.some(([f, b]) => `${f}/${b}` === key)) {
+      preset.value = key;
+    }
+  }
   if (!phaseEl || !btn || !list) return;
   const phase = state?.phase ?? 'idle';
   phaseEl.textContent =

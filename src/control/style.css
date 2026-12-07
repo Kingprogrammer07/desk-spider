@@ -1,9 +1,51 @@
 /*
- * Two themes on one set of semantic tokens. "Silk morning" (light, default): lilac mist
- * like dew-lit silk, berry for actions, mint for "all is well". "Night" keeps the
- * original dark look. Components use only these tokens.
+ * Two themes on one set of semantic tokens. Default: Nocturnal Terrarium ("dark"),
+ * deep obsidian glass with warm amber/moss highlights. Optional "Silk morning" (light).
+ * Components use only these tokens.
  */
 :root,
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0b0f14;
+  --surface: #121821;
+  --surface-2: #171f2b;
+  --surface-hover: #1e2836;
+  --border: #232e3e;
+  --border-strong: #37475e;
+  --text: #eef2f7;
+  --muted: #94a3b8;
+  --accent: #d97706;
+  --accent-strong: #b45309;
+  --accent-text: #fbbf24;
+  --accent-soft: rgba(217, 119, 6, 0.16);
+  --accent-line: rgba(217, 119, 6, 0.36);
+  --on-accent: #ffffff;
+  --good: #10b981;
+  --good-text: #34d399;
+  --good-soft: rgba(16, 185, 129, 0.14);
+  --good-line: rgba(16, 185, 129, 0.35);
+  --on-good: #052e16;
+  --info-text: #93c5fd;
+  --info-soft: rgba(59, 130, 246, 0.14);
+  --info-line: rgba(59, 130, 246, 0.4);
+  --danger: #ef4444;
+  --danger-text: #fca5a5;
+  --danger-soft: rgba(239, 68, 68, 0.1);
+  --danger-soft-strong: rgba(220, 38, 38, 0.22);
+  --danger-line: rgba(239, 68, 68, 0.35);
+  --danger-line-strong: rgba(239, 68, 68, 0.6);
+  --track: #0d1219;
+  --scrollbar: #2b3545;
+  --scrollbar-hover: #3f4e64;
+  --stage-bg: radial-gradient(circle at 50% 44%, #18232e 0%, #0d1218 76%);
+  --card-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+  --silk: rgba(148, 163, 184, 0.12);
+  --pedestal: #141b24;
+  --pedestal-ring: #293647;
+  --radius: 13px;
+  --radius-control: 9px;
+}
+
 :root[data-theme='light'] {
   color-scheme: light;
   --bg: #f6f1fb;
@@ -44,48 +86,6 @@
   --pedestal-ring: #d3c2ea;
   --radius: 16px;
   --radius-control: 11px;
-}
-
-:root[data-theme='dark'] {
-  color-scheme: dark;
-  --bg: #0b0d11;
-  --surface: #13171f;
-  --surface-2: #1a202b;
-  --surface-hover: #202735;
-  --border: #252c38;
-  --border-strong: #3a4558;
-  --text: #f1f5f9;
-  --muted: #94a3b8;
-  --accent: #d97706;
-  --accent-strong: #b45309;
-  --accent-text: #fbbf24;
-  --accent-soft: rgba(217, 119, 6, 0.16);
-  --accent-line: rgba(217, 119, 6, 0.35);
-  --on-accent: #ffffff;
-  --good: #10b981;
-  --good-text: #34d399;
-  --good-soft: rgba(16, 185, 129, 0.14);
-  --good-line: rgba(16, 185, 129, 0.35);
-  --on-good: #052e16;
-  --info-text: #93c5fd;
-  --info-soft: rgba(59, 130, 246, 0.14);
-  --info-line: rgba(59, 130, 246, 0.4);
-  --danger: #ef4444;
-  --danger-text: #fca5a5;
-  --danger-soft: rgba(239, 68, 68, 0.08);
-  --danger-soft-strong: rgba(220, 38, 38, 0.2);
-  --danger-line: rgba(239, 68, 68, 0.35);
-  --danger-line-strong: rgba(239, 68, 68, 0.6);
-  --track: #0d1118;
-  --scrollbar: #2c3545;
-  --scrollbar-hover: #3f4b61;
-  --stage-bg: radial-gradient(circle at 50% 45%, #19202c 0%, #0d1016 75%);
-  --card-shadow: none;
-  --silk: rgba(148, 163, 184, 0.1);
-  --pedestal: #151921;
-  --pedestal-ring: #2a313c;
-  --radius: 12px;
-  --radius-control: 8px;
 }
 
 * {
@@ -145,6 +145,7 @@ body {
 }
 
 .card {
+  flex-shrink: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -789,6 +790,24 @@ input[type="range"] {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.assist-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.assist-controls select {
+  width: auto;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.ai-settings > .field[hidden],
+.ai-key-status button[hidden] {
+  display: none;
 }
 
 .assist-phase {

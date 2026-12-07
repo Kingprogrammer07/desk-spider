@@ -140,6 +140,12 @@ fn default_true() -> bool {
 fn default_one_u32() -> u32 {
     1
 }
+fn default_focus_min() -> u8 {
+    25
+}
+fn default_break_min() -> u8 {
+    5
+}
 fn default_today_ymd() -> String {
     current_local_ymd()
 }
@@ -175,6 +181,11 @@ pub struct PetProfile {
     /// Mother's pet id, for the family tree (None for founders and older configs).
     #[serde(default)]
     pub parent_id: Option<String>,
+    /// Claimed desktop home corner/nook (normalized 0.04..0.96).
+    #[serde(default)]
+    pub home_x_norm: Option<f64>,
+    #[serde(default)]
+    pub home_y_norm: Option<f64>,
     #[serde(default = "default_one_u32")]
     pub age_days: u32,
     #[serde(default = "default_one_u32")]
@@ -228,6 +239,21 @@ pub struct AppConfig {
     /// Model id override for the AI chat; empty means the provider's default.
     #[serde(default)]
     pub ai_model: String,
+    /// Automatically soften audio during night quiet hours (22:00-08:00).
+    #[serde(default = "default_true")]
+    pub quiet_hours: bool,
+    /// Customizable Pomodoro focus duration (minutes).
+    #[serde(default = "default_focus_min")]
+    pub focus_minutes: u8,
+    /// Customizable Pomodoro break duration (minutes).
+    #[serde(default = "default_break_min")]
+    pub break_minutes: u8,
+    /// Show lightweight desktop corner pill while Pomodoro is active.
+    #[serde(default = "default_true")]
+    pub assistant_overlay: bool,
+    /// Persist per-spider AI chat turns locally on disk (clearable).
+    #[serde(default = "default_true")]
+    pub ai_save_history: bool,
 }
 
 impl Default for PetProfile {
@@ -252,6 +278,8 @@ impl Default for PetProfile {
             generation: 1,
             parent_name: None,
             parent_id: None,
+            home_x_norm: None,
+            home_y_norm: None,
             age_days: 1,
             care_streak_days: 1,
             last_active_date: today.clone(),
@@ -288,6 +316,11 @@ impl Default for AppConfig {
             speech_bubbles: true,
             ai_provider: AiProvider::default(),
             ai_model: String::new(),
+            quiet_hours: true,
+            focus_minutes: default_focus_min(),
+            break_minutes: default_break_min(),
+            assistant_overlay: true,
+            ai_save_history: true,
         }
     }
 }
@@ -453,6 +486,8 @@ pub fn sanitize_config(mut cfg: AppConfig) -> AppConfig {
         pet.affection = pet.affection.clamp(0.0, 100.0);
         pet.trust = pet.trust.clamp(0.0, 100.0);
         pet.energy = pet.energy.clamp(0.0, 100.0);
+        pet.home_x_norm = pet.home_x_norm.filter(|v| v.is_finite()).map(|v| v.clamp(0.04, 0.96));
+        pet.home_y_norm = pet.home_y_norm.filter(|v| v.is_finite()).map(|v| v.clamp(0.04, 0.96));
         if pet.last_active_date.trim().is_empty() {
             pet.last_active_date = today.clone();
         }
@@ -489,6 +524,8 @@ pub fn sanitize_config(mut cfg: AppConfig) -> AppConfig {
     cfg.insect_spawn_rate = cfg.insect_spawn_rate.clamp(0.1, 3.0);
     cfg.audio_volume = cfg.audio_volume.clamp(0.0, 1.0);
     cfg.aggression = cfg.aggression.clamp(0.0, 1.0);
+    cfg.focus_minutes = cfg.focus_minutes.clamp(5, 90);
+    cfg.break_minutes = cfg.break_minutes.clamp(1, 30);
     if cfg.language == Language::Unknown {
         cfg.language = Language::Uz;
     }
@@ -528,6 +565,10 @@ pub fn merge_client_config(current: &AppConfig, incoming: AppConfig) -> AppConfi
                 },
             };
             pet.name = client.name;
+            if pet.species != client.species {
+                pet.home_x_norm = None;
+                pet.home_y_norm = None;
+            }
             pet.species = client.species;
             pet.scale = client.scale;
             pet.tint_hex = client.tint_hex;
@@ -848,6 +889,8 @@ pub fn hatch_egg_sac(
         generation: egg.generation,
         parent_name: Some(egg.mother_name),
         parent_id: Some(egg.mother_pet_id),
+        home_x_norm: None,
+        home_y_norm: None,
         age_days: 1,
         care_streak_days: 1,
         last_active_date: today_ymd.to_string(),
@@ -1249,5 +1292,25 @@ mod tests {
         assert_eq!(baby.parent_name.as_deref(), Some("Vesper"));
         assert_eq!(cfg.eggs.len(), 0);
         assert_eq!(cfg.pets.len(), 2);
+    }
+
+    #[test]
+    fn home_coordinates_and_pomodoro_bounds_are_sanitized_and_reset_on_species_change() {
+        let mut cfg = AppConfig::default();
+        cfg.pets[0].home_x_norm = Some(1.5);
+        cfg.pets[0].home_y_norm = Some(f64::NAN);
+        cfg.focus_minutes = 2;
+        cfg.break_minutes = 99;
+        let clean = sanitize_config(cfg.clone());
+        assert_eq!(clean.pets[0].home_x_norm, Some(0.96));
+        assert_eq!(clean.pets[0].home_y_norm, None);
+        assert_eq!(clean.focus_minutes, 5);
+        assert_eq!(clean.break_minutes, 30);
+
+        let mut incoming = clean.clone();
+        incoming.pets[0].species = SpiderSpeciesId::Jumping;
+        let merged = merge_client_config(&clean, incoming);
+        assert_eq!(merged.pets[0].home_x_norm, None);
+        assert_eq!(merged.pets[0].home_y_norm, None);
     }
 }

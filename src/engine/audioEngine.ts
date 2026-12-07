@@ -1,3 +1,7 @@
+export function isQuietNightHour(hour: number): boolean {
+  return hour >= 22 || hour < 8;
+}
+
 /**
  * Pure Web Audio API procedural ASMR sound synthesizer.
  * Uses a master DynamicsCompressorNode so delicate clicks, silk plucks,
@@ -9,25 +13,41 @@ export class MicroAudioEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
   private volume = 0.75;
+  private quietHours = true;
+  private hourOfDay: () => number = () => new Date().getHours();
   private lastStepMs = 0;
   private lastBuzzMs = 0;
 
+  private targetGain(): number {
+    if (this.muted) return 0;
+    const scale = this.quietHours && isQuietNightHour(this.hourOfDay()) ? 0.45 : 1.0;
+    return this.volume * scale;
+  }
+
+  private applyMasterGain(): void {
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.targetGain(), this.ctx.currentTime, 0.02);
+    }
+  }
+
   setMuted(muted: boolean): void {
     this.muted = muted;
-    if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(
-        muted ? 0 : this.volume,
-        this.ctx.currentTime,
-        0.02,
-      );
-    }
+    this.applyMasterGain();
   }
 
   setVolume(vol: number): void {
     this.volume = Math.max(0, Math.min(1, vol));
-    if (this.masterGain && this.ctx && !this.muted) {
-      this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.02);
-    }
+    this.applyMasterGain();
+  }
+
+  setQuietHours(enabled: boolean, hourFn?: () => number): void {
+    this.quietHours = enabled;
+    if (hourFn) this.hourOfDay = hourFn;
+    this.applyMasterGain();
+  }
+
+  get effectiveGain(): number {
+    return this.targetGain();
   }
 
   private ensureContext(): AudioContext | null {
@@ -48,7 +68,7 @@ export class MicroAudioEngine {
       comp.release.setValueAtTime(0.12, this.ctx.currentTime);
 
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.setValueAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime);
+      this.masterGain.gain.setValueAtTime(this.targetGain(), this.ctx.currentTime);
       comp.connect(this.masterGain);
       this.masterGain.connect(this.ctx.destination);
       this.masterGain = this.masterGain;

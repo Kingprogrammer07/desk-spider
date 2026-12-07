@@ -37,3 +37,8 @@ Desk Spider Pet uses authentic 3D assets cleanly normalized and rigged in Blende
    - Author: **1catalogue** (`@1catalogue`)
    - License: CC Attribution 4.0 (CC BY 4.0)
    - Adaptations: Removed text/scene helpers, aligned flight plane, added emissive lantern material.
+
+7. **Mosquito (`insect_mosquito.glb`)**
+   - Source: Original procedural 3D asset authored for **Desk Spider Pet** in Blender 5.2
+   - Author: **Desk Spider Pet Authors** (First-party asset)
+   - License: CC0 / First-party project asset

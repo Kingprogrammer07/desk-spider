@@ -12,13 +12,13 @@ import { MAX_SPIDERS } from '../shared/limits';
 import { renderFact, renderSpeciesScience } from './sciencePanel';
 import { assistantCardHtml, renderAssistantState, wireAssistantCard } from './assistantPanel';
 import { CUTE_TINTS, isCuteTint } from '../shared/tints';
-import { THEMES, applyTheme, isTheme, savedTheme } from './theme';
+import { THEMES, applyTheme, bootTheme, isTheme } from './theme';
 import { aiCardHtml, renderAiCard, wireAiCard } from './aiChatPanel';
 import type { AssistantSnapshot } from '../engine/assistantTimers';
 import { PreviewStudio } from './preview3d';
 
 const appEl = document.getElementById('app')!;
-applyTheme(savedTheme(window.localStorage), window.localStorage);
+applyTheme(bootTheme(window.localStorage), window.localStorage);
 
 let config: AppConfig | null = null;
 let selectedPetId = '';
@@ -165,6 +165,7 @@ function render(): void {
               <button id="btn-bait"></button>
               <button id="btn-lay-egg">${t('btn.layEgg')}</button>
               <button id="btn-weave">${t('btn.weave')}</button>
+              <button id="btn-home">${t('btn.buildHome')}</button>
               <button id="btn-molt">${t('btn.molt')}</button>
               <button id="btn-clear-webs">${t('btn.clearWebs')}</button>
               <button id="btn-hide-overlay"></button>
@@ -308,7 +309,7 @@ function render(): void {
     ensureStudio();
     wireStaticEvents();
     renderCredits(document.getElementById('credits')!);
-    wireAssistantCard(() => assistantState);
+    wireAssistantCard(() => assistantState, { getConfig: () => config, saveConfig: queueSave });
     wireAiCard({ getConfig: () => config, getPet: getSelectedPet, saveConfig: queueSave });
     const factEl = document.getElementById('fact-text')!;
     let factIdx = Math.floor(Math.random() * 1000);
@@ -415,7 +416,7 @@ function render(): void {
   btnLayEgg.title = canLayEgg ? t('egg.layTitle') : t('egg.layDisabled');
 
   document.getElementById('ui-notice')!.textContent = uiNotice;
-  renderAssistantState(assistantState);
+  renderAssistantState(assistantState, config.focusMinutes, config.breakMinutes);
   renderAiCard();
   renderEggs();
 
@@ -569,6 +570,9 @@ type ToggleKey =
   | 'multiMonitor'
   | 'focusMode'
   | 'speechBubbles'
+  | 'quietHours'
+  | 'assistantOverlay'
+  | 'aiSaveHistory'
   | 'audioMuted'
   | 'autostart';
 
@@ -586,6 +590,9 @@ function renderToggles(): void {
     { key: 'multiMonitor' },
     { key: 'focusMode', badge: 'badge.noText' },
     { key: 'speechBubbles' },
+    { key: 'quietHours' },
+    { key: 'assistantOverlay' },
+    { key: 'aiSaveHistory' },
     { key: 'audioMuted' },
     { key: 'autostart' },
   ];
@@ -629,6 +636,9 @@ function wireStaticEvents(): void {
   };
   document.getElementById('btn-weave')!.onclick = () => {
     void invoke('dispatch_overlay_action', { action: 'weave_web', payload: '' });
+  };
+  document.getElementById('btn-home')!.onclick = () => {
+    void invoke('dispatch_overlay_action', { action: 'build_home', payload: selectedPetId });
   };
   document.getElementById('btn-clear-webs')!.onclick = () => {
     void invoke('dispatch_overlay_action', { action: 'clear_webs', payload: '' });
@@ -784,10 +794,10 @@ function wireStaticEvents(): void {
   });
 
   const themeSelect = document.getElementById('sel-theme') as HTMLSelectElement;
-  themeSelect.value = document.documentElement.dataset.theme ?? 'light';
+  themeSelect.value = document.documentElement.dataset.theme ?? 'dark';
   themeSelect.addEventListener('change', () => {
     if (!isTheme(themeSelect.value)) return;
-    applyTheme(themeSelect.value, window.localStorage);
+    applyTheme(themeSelect.value, window.localStorage, true);
     studio?.refreshPalette();
   });
 
@@ -826,7 +836,7 @@ function wireStaticEvents(): void {
     if (!config) return;
     config.audioVolume = parseFloat((e.target as HTMLInputElement).value);
     document.getElementById('lbl-vol')!.textContent = config.audioMuted
-      ? 'O‘chirilgan'
+      ? t('eco.muted')
       : `${Math.round(config.audioVolume * 100)}%`;
     queueSave({ ...config });
   });
@@ -848,7 +858,7 @@ async function boot(): Promise<void> {
 
   await listen<AssistantSnapshot>('assistant-state', (ev) => {
     assistantState = ev.payload;
-    renderAssistantState(assistantState);
+    renderAssistantState(assistantState, config?.focusMinutes, config?.breakMinutes);
   });
 
   await listen<string>('assistant-error', () => {

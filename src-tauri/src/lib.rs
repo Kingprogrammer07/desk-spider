@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod album;
+pub mod assistant_store;
 pub mod i18n;
 pub mod journal;
 pub mod overlay;
@@ -338,6 +339,55 @@ fn toggle_overlay_hidden(app: AppHandle, state: State<'_, OverlayRuntimeState>) 
 }
 
 #[tauri::command]
+fn set_pet_home(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    pet_id: String,
+    x_norm: Option<f64>,
+    y_norm: Option<f64>,
+) -> Result<AppConfig, String> {
+    let updated = {
+        let mut cfg = state.config.lock().unwrap();
+        let pet = cfg
+            .pets
+            .iter_mut()
+            .find(|p| p.id == pet_id)
+            .ok_or_else(|| "err.pet_not_found".to_string())?;
+        match (x_norm, y_norm) {
+            (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
+                pet.home_x_norm = Some(x.clamp(0.04, 0.96));
+                pet.home_y_norm = Some(y.clamp(0.04, 0.96));
+            }
+            _ => {
+                pet.home_x_norm = None;
+                pet.home_y_norm = None;
+            }
+        }
+        sanitize_config(cfg.clone())
+    };
+    save_config(&state.path, &updated)?;
+    *state.config.lock().unwrap() = updated.clone();
+    let _ = app.emit_to("control", "config-updated", &updated);
+    let _ = app.emit_to("overlay", "config-updated", &updated);
+    Ok(updated)
+}
+
+#[tauri::command(async)]
+fn assistant_load(state: State<'_, SettingsState>) -> assistant_store::StoredAssistantState {
+    let path = assistant_store::assistant_path(&state.path);
+    assistant_store::load_state(&path)
+}
+
+#[tauri::command(async)]
+fn assistant_save(
+    state: State<'_, SettingsState>,
+    assistant: assistant_store::StoredAssistantState,
+) -> Result<assistant_store::StoredAssistantState, String> {
+    let path = assistant_store::assistant_path(&state.path);
+    assistant_store::save_state(&path, assistant)
+}
+
+#[tauri::command]
 fn is_overlay_hidden(state: State<'_, OverlayRuntimeState>) -> bool {
     *state.hidden_by_user.lock().unwrap()
 }
@@ -519,10 +569,15 @@ pub fn run() {
             open_control_panel,
             toggle_overlay_hidden,
             is_overlay_hidden,
+            set_pet_home,
+            assistant_load,
+            assistant_save,
             ai::commands::ai_status,
             ai::commands::ai_set_key,
             ai::commands::ai_clear_key,
             ai::commands::ai_chat,
+            ai::commands::ai_load_history,
+            ai::commands::ai_clear_history,
         ])
         .setup(move |app| {
             let handle = app.handle();

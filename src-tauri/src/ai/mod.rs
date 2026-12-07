@@ -8,6 +8,7 @@
 //! `http` sends it; `keystore` keeps the keys; `commands` exposes it all to the UI.
 
 pub mod commands;
+pub mod history;
 mod http;
 pub mod keystore;
 pub mod providers;
@@ -25,10 +26,21 @@ pub enum AiProvider {
     Gemini,
     Openai,
     Anthropic,
+    Ollama,
 }
 
 impl AiProvider {
-    pub const ALL: [AiProvider; 3] = [AiProvider::Gemini, AiProvider::Openai, AiProvider::Anthropic];
+    pub const ALL: [AiProvider; 4] = [
+        AiProvider::Gemini,
+        AiProvider::Openai,
+        AiProvider::Anthropic,
+        AiProvider::Ollama,
+    ];
+
+    /// Cloud providers require an encrypted API key; local Ollama does not.
+    pub fn requires_key(self) -> bool {
+        !matches!(self, AiProvider::Ollama)
+    }
 
     /// Used when the user leaves the model field empty.
     pub fn default_model(self) -> &'static str {
@@ -36,6 +48,7 @@ impl AiProvider {
             AiProvider::Gemini => "gemini-3.8-flash",
             AiProvider::Openai => "gpt-6.2-astra",
             AiProvider::Anthropic => "claude-opus-5",
+            AiProvider::Ollama => "llama3.2",
         }
     }
 
@@ -45,6 +58,7 @@ impl AiProvider {
             AiProvider::Gemini => "gemini",
             AiProvider::Openai => "openai",
             AiProvider::Anthropic => "anthropic",
+            AiProvider::Ollama => "ollama",
         }
     }
 }

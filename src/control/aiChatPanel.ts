@@ -17,7 +17,7 @@ interface ProviderStatus {
   defaultModel: string;
 }
 
-export const PROVIDERS: readonly AiProvider[] = ['gemini', 'openai', 'anthropic'];
+export const PROVIDERS: readonly AiProvider[] = ['gemini', 'openai', 'anthropic', 'ollama'];
 /** Same limits the backend enforces. */
 export const MAX_SENT_TURNS = 16;
 export const MAX_MESSAGE_CHARS = 2000;
@@ -28,7 +28,7 @@ const REMOVE_CONFIRM_MS = 4000;
 /** Within this many px of the bottom the list follows new messages. */
 const STICK_TO_BOTTOM_PX = 40;
 
-const KEY_PAGES: Record<AiProvider, string> = {
+const KEY_PAGES: Record<Exclude<AiProvider, 'ollama'>, string> = {
   gemini: 'https://aistudio.google.com/apikey',
   openai: 'https://platform.openai.com/api-keys',
   anthropic: 'https://platform.claude.com/settings/keys',
@@ -75,6 +75,22 @@ let removeArmedUntil = 0;
 let shownPetId: string | null = null;
 /** What the chat list was last built from, so unrelated re-renders leave it alone. */
 let renderedListKey = '';
+const loadedPets = new Set<string>();
+
+async function ensureHistoryLoaded(petId: string): Promise<void> {
+  if (loadedPets.has(petId) || !deps?.getConfig()?.aiSaveHistory) return;
+  loadedPets.add(petId);
+  try {
+    const saved = await invoke<ChatTurn[]>('ai_load_history', { petId });
+    const chat = chatFor(petId);
+    if (chat.turns.length === 0 && Array.isArray(saved) && saved.length > 0) {
+      chat.turns = saved;
+      renderAiCard();
+    }
+  } catch (err: unknown) {
+    logWarn('ai_history_load_failed', { error: String(err) });
+  }
+}
 
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T | null;
 
@@ -98,7 +114,7 @@ export function aiCardHtml(): string {
           <label for="sel-ai-provider">${t('ai.provider')}</label>
           <select id="sel-ai-provider">${options}</select>
         </div>
-        <div class="field">
+        <div id="ai-key-field" class="field">
           <label for="inp-ai-key">${t('ai.key')}</label>
           <div class="ai-key-row">
             <input id="inp-ai-key" type="password" autocomplete="off" spellcheck="false" maxlength="256"
@@ -173,7 +189,7 @@ async function send(textOverride?: string): Promise<void> {
     input.focus();
     return;
   }
-  if (statusOf(currentProvider())?.key !== 'saved') {
+  if (currentProvider() !== 'ollama' && statusOf(currentProvider())?.key !== 'saved') {
     chat.failed = { text, error: t('ai.needKey') };
     chat.draft = text;
     input.value = text;
@@ -287,7 +303,9 @@ export function wireAiCard(d: AiCardDeps): void {
   el<HTMLButtonElement>('btn-ai-key-save')!.onclick = () => void saveKey();
   el<HTMLButtonElement>('btn-ai-key-remove')!.onclick = () => void removeKey();
   el<HTMLButtonElement>('btn-ai-get-key')!.onclick = () => {
-    void invoke('open_source_link', { url: KEY_PAGES[currentProvider()] }).catch((err: unknown) =>
+    const prov = currentProvider();
+    if (prov === 'ollama') return;
+    void invoke('open_source_link', { url: KEY_PAGES[prov] }).catch((err: unknown) =>
       logWarn('open_key_page_failed', { error: String(err) }),
     );
   };
@@ -305,9 +323,13 @@ export function wireAiCard(d: AiCardDeps): void {
   };
   el<HTMLButtonElement>('btn-ai-clear')!.onclick = () => {
     if (!deps || pendingPetId) return;
-    const chat = chatFor(deps.getPet().id);
+    const petId = deps.getPet().id;
+    const chat = chatFor(petId);
     chat.turns = [];
     chat.failed = null;
+    void invoke('ai_clear_history', { petId }).catch((err: unknown) =>
+      logWarn('ai_history_clear_failed', { error: String(err) }),
+    );
     renderAiCard();
   };
   void refreshStatus();
@@ -338,7 +360,8 @@ function chatItem(turn: ChatTurn, petName: string): HTMLLIElement {
   return li;
 }
 
-function keyStatusText(status: ProviderStatus | undefined): string {
+function keyStatusText(status: ProviderStatus | undefined, provider: AiProvider): string {
+  if (provider === 'ollama') return t('ai.ollamaReady');
   if (statusState === 'loading') return '…';
   if (statusState === 'error') return t('ai.statusError');
   if (status?.key === 'saved') return t('ai.keySaved');
@@ -390,13 +413,25 @@ export function renderAiCard(): void {
   model.placeholder = status?.defaultModel ?? '';
   renderModelHint();
 
+  const keyNeeded = provider !== 'ollama';
+  const keyField = el<HTMLDivElement>('ai-key-field');
+  if (keyField) keyField.hidden = !keyNeeded;
+  const getKeyBtn = el<HTMLButtonElement>('btn-ai-get-key');
+  if (getKeyBtn) getKeyBtn.hidden = !keyNeeded;
   const keyState = el<HTMLSpanElement>('ai-key-state')!;
-  keyState.textContent = keyNotice?.text ?? keyStatusText(status);
-  keyState.dataset.state = keyNotice ? (keyNotice.isError ? 'error' : 'saved') : (status?.key ?? 'missing');
+  keyState.textContent = keyNotice?.text ?? keyStatusText(status, provider);
+  keyState.dataset.state = keyNotice
+    ? keyNotice.isError
+      ? 'error'
+      : 'saved'
+    : !keyNeeded
+      ? 'saved'
+      : (status?.key ?? 'missing');
   const remove = el<HTMLButtonElement>('btn-ai-key-remove')!;
-  remove.hidden = !status || status.key === 'missing';
+  remove.hidden = !keyNeeded || !status || status.key === 'missing';
   remove.textContent = Date.now() < removeArmedUntil ? t('ai.keyRemoveConfirm') : t('ai.keyRemove');
 
+  void ensureHistoryLoaded(pet.id);
   renderChatList(list, pet, chat, status);
 
   const errorBox = el<HTMLDivElement>('ai-error')!;

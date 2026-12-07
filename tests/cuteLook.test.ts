@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isTheme, savedTheme } from '../src/control/theme';
+import { bootTheme, isTheme, savedTheme } from '../src/control/theme';
 import { CUTE_TINTS, isCuteTint } from '../src/shared/tints';
 import { en } from '../src/shared/locales/en';
 import { ru } from '../src/shared/locales/ru';
@@ -23,20 +23,27 @@ describe('pastel coats', () => {
 describe('Terrarium theme', () => {
   const store = (v: string | null) => ({ getItem: () => v });
 
-  it('starts light and remembers night', () => {
-    expect(savedTheme(store(null))).toBe('light');
+  it('starts dark and remembers light when chosen', () => {
+    expect(savedTheme(store(null))).toBe('dark');
+    expect(savedTheme(store('light'))).toBe('light');
     expect(savedTheme(store('dark'))).toBe('dark');
-    expect(savedTheme(store('neon'))).toBe('light');
-    expect(savedTheme(null)).toBe('light');
+    expect(savedTheme(store('neon'))).toBe('dark');
+    expect(savedTheme(null)).toBe('dark');
   });
 
-  it('falls back to light when storage is unavailable', () => {
+  it('falls back to dark when storage is unavailable', () => {
     const broken = {
       getItem: () => {
         throw new Error('denied');
       },
     };
-    expect(savedTheme(broken)).toBe('light');
-    expect(isTheme('dark') && !isTheme('blue')).toBe(true);
+    expect(savedTheme(broken)).toBe('dark');
+    expect(isTheme('dark') && isTheme('light') && !isTheme('blue')).toBe(true);
+  });
+
+  it('migrates implicit light storage to dark unless explicitly selected by the user', () => {
+    const mapStore = (rec: Record<string, string>) => ({ getItem: (k: string) => rec[k] ?? null });
+    expect(bootTheme(mapStore({ 'deskSpider.theme': 'light' }))).toBe('dark');
+    expect(bootTheme(mapStore({ 'deskSpider.theme': 'light', 'deskSpider.themeExplicit': '1' }))).toBe('light');
   });
 });

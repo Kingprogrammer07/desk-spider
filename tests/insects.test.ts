@@ -44,4 +44,21 @@ describe('3D Insect Swarm & Web Trapping', () => {
     expect(swarm.bugs.some((b) => (b.wrapProgress ?? 0) === 0)).toBe(true);
     expect(swarm.bugs.length).toBeLessThanOrEqual(10);
   });
+
+  it('stops spawning autonomous bugs when all spiders are full and retires stray ambient ones', () => {
+    const webs = new WebSystem();
+    const swarm = new InsectSwarm();
+    swarm.spawnBug('fruit_fly', 500, 400, 10, false);
+    swarm.spawnBug('moth', 600, 400, 10, true); // explicit user drop stays
+
+    for (let i = 0; i < 1200; i++) {
+      swarm.update(0.03, 1707, 960, webs, true, 2.5, undefined, undefined, {
+        hungryCount: 0,
+        minFullness: 0.9,
+      });
+    }
+    // No new autonomous bugs spawned; stray ambient left, user-dropped remains until hunted
+    expect(swarm.bugs).toHaveLength(1);
+    expect(swarm.bugs[0].userDropped).toBe(true);
+  });
 });

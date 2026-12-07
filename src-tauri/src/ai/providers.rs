@@ -99,6 +99,25 @@ pub fn build_call(provider: AiProvider, model: &str, key: &str, system: &str, tu
                 body,
             }
         }
+        AiProvider::Ollama => {
+            let mut messages = vec![json!({ "role": "system", "content": system })];
+            for t in turns {
+                messages.push(json!({
+                    "role": if t.role == ChatRole::User { "user" } else { "assistant" },
+                    "content": t.text,
+                }));
+            }
+            HttpCall {
+                url: "http://127.0.0.1:11434/v1/chat/completions".to_string(),
+                headers: Vec::new(),
+                body: json!({
+                    "model": model,
+                    "messages": messages,
+                    "max_tokens": MAX_OUTPUT_TOKENS,
+                    "stream": false,
+                }),
+            }
+        }
     }
 }
 
@@ -108,6 +127,7 @@ pub fn parse_reply(provider: AiProvider, body: &Value) -> Result<String, String>
         AiProvider::Gemini => parse_gemini(body)?,
         AiProvider::Openai => parse_openai(body)?,
         AiProvider::Anthropic => parse_anthropic(body)?,
+        AiProvider::Ollama => parse_ollama(body)?,
     };
     let text = text.trim().to_string();
     if !text.is_empty() {
@@ -125,6 +145,9 @@ fn hit_output_limit(provider: AiProvider, body: &Value) -> bool {
         AiProvider::Gemini => body.pointer("/candidates/0/finishReason").and_then(Value::as_str) == Some("MAX_TOKENS"),
         AiProvider::Openai => body.get("status").and_then(Value::as_str) == Some("incomplete"),
         AiProvider::Anthropic => body.get("stop_reason").and_then(Value::as_str) == Some("max_tokens"),
+        AiProvider::Ollama => {
+            body.pointer("/choices/0/finish_reason").and_then(Value::as_str) == Some("length")
+        }
     }
 }
 
@@ -187,6 +210,14 @@ fn parse_anthropic(body: &Value) -> Result<String, String> {
         .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
         .filter_map(|block| block.get("text").and_then(Value::as_str))
         .collect())
+}
+
+fn parse_ollama(body: &Value) -> Result<String, String> {
+    Ok(body
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string())
 }
 
 /// Maps a non-2xx response to an `err.*` code the WebView translates.
@@ -293,6 +324,20 @@ mod tests {
         let custom = build_call(AiProvider::Anthropic, "claude-sonnet-4-5", KEY, "SYS", &convo());
         assert!(custom.body.get("thinking").is_none() && custom.body.get("fallbacks").is_none());
         assert!(!custom.headers.iter().any(|(name, _)| *name == "anthropic-beta"));
+    }
+
+    #[test]
+    fn ollama_request_targets_loopback_without_key() {
+        let call = build_call(AiProvider::Ollama, "llama3.2", "", "SYS", &convo());
+        assert_eq!(call.url, "http://127.0.0.1:11434/v1/chat/completions");
+        assert!(call.headers.is_empty());
+        assert_eq!(call.body["messages"][0]["role"], "system");
+        assert_eq!(call.body["messages"][1]["content"], "Salom");
+        assert_eq!(call.body["stream"], false);
+        let reply = json!({"choices":[{"finish_reason":"stop","message":{"content":"Salom!"}}]});
+        assert_eq!(parse_reply(AiProvider::Ollama, &reply).unwrap(), "Salom!");
+        let cut = json!({"choices":[{"finish_reason":"length","message":{"content":""}}]});
+        assert_eq!(parse_reply(AiProvider::Ollama, &cut).unwrap_err(), "err.ai_cut_off");
     }
 
     #[test]

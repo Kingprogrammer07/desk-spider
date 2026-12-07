@@ -10,10 +10,12 @@ import type {
   InsectKind,
   InteractiveMode,
   PetProfile,
+  StoredAssistantState,
 } from '../shared/types';
 import { MicroAudioEngine } from '../engine/audioEngine';
 import { InsectSwarm } from '../engine/insects';
 import { EggSacSystem } from '../engine/eggSac3d';
+import { HomeRetreatSystem } from '../engine/homeRetreat3d';
 import { GlbSpiderRig, loadCachedGlb } from '../engine/glbSpiderRig';
 import { SpiderBrain } from '../engine/spiderAI';
 import { createExuviaGhost, type ExuviaGhost } from '../engine/spiderModel';
@@ -33,7 +35,7 @@ import { typingSpot } from '../engine/typingSpot';
 import { type ShadowCaster, ShadowPatches } from './shadowPatches';
 import { SpeechBubbles } from './speechBubbles';
 import { bubbleText, type BubbleContext } from './bubbleText';
-import { findClashes, type TerritorySpider } from '../engine/territory';
+import { findClashes, findFriendlyGreeting, type TerritorySpider } from '../engine/territory';
 import { AssistantTimers, parseAssistantCommand, type AssistantEvent } from '../engine/assistantTimers';
 import { emitTo } from '@tauri-apps/api/event';
 import { trustTier } from '../shared/trust';
@@ -48,6 +50,9 @@ const rootEl = document.getElementById('overlay-root')!;
 const hudEl = document.createElement('div');
 hudEl.className = 'toy-hud';
 document.body.appendChild(hudEl);
+const assistPillEl = document.createElement('div');
+assistPillEl.className = 'assist-pill';
+document.body.appendChild(assistPillEl);
 const petTooltip = new PetTooltip(document.body);
 const swipeTracker = new CursorSwipeTracker();
 let tooltipPetId: string | null = null;
@@ -72,7 +77,7 @@ function resolveTerritory(nowSec: number): void {
   const spiders: TerritorySpider[] = [];
   for (const [id, entry] of brains) {
     const b = entry.brain;
-    const home = b.territoryHome(webs);
+    const home = b.territoryHome(webs, screenW, screenH);
     spiders.push({
       id,
       x: b.pos.x,
@@ -85,7 +90,19 @@ function resolveTerritory(nowSec: number): void {
       guardingEgg: eggs.some((e) => e.motherPetId === id),
       webRadius: home.webRadius,
       available: b.canClash(interactiveMode),
+      species: b.spec.id,
     });
+  }
+  const greet = findFriendlyGreeting(spiders, lastClash, nowSec);
+  if (greet) {
+    const a = brains.get(greet.aId)?.brain;
+    const b = brains.get(greet.bId)?.brain;
+    if (a && b) {
+      a.triggerCelebrate(2.1);
+      b.triggerCelebrate(2.1);
+      eggSacs.emitAffectionMotes((a.pos.x + b.pos.x) * 0.5, (a.pos.y + b.pos.y) * 0.5, '#fde68a', 6);
+      say(greet.aId, 'friend_meet');
+    }
   }
   for (const clash of findClashes(spiders, lastClash, nowSec)) {
     const winner = brains.get(clash.winnerId)?.brain;
@@ -99,6 +116,19 @@ function resolveTerritory(nowSec: number): void {
 }
 const assistant = new AssistantTimers();
 let nextAssistantStateMs = 0;
+
+function formatOverlayClock(totalSec: number): string {
+  const s = Math.max(0, Math.floor(totalSec));
+  const m = Math.floor(s / 60);
+  const sec = s % 60;
+  return `${m}:${String(sec).padStart(2, '0')}`;
+}
+
+function saveAssistantState(nowMs: number): void {
+  void invoke('assistant_save', {
+    assistant: assistant.exportState(nowMs, Date.now()),
+  }).catch((err: unknown) => logWarn('assistant_save_failed', { error: String(err) }));
+}
 
 /** The spider closest to the cursor delivers user-requested alarms. */
 function nearestSpiderToCursor(): string | null {
@@ -129,6 +159,13 @@ function announceAssistantEvent(ev: AssistantEvent, nowMs: number): void {
       : ev.kind === 'break_start'
         ? t('bubble.breakStart')
         : t('bubble.focusStart', { round: ev.round });
+  if (ev.kind === 'break_start') {
+    const entry = brains.get(petId);
+    if (entry) {
+      entry.brain.triggerCelebrate(2.8);
+      eggSacs.emitAffectionMotes(entry.brain.pos.x, entry.brain.pos.y, '#fde047', 10);
+    }
+  }
   audio.playMorningChime(0.5);
   showBubbleText(petId, text, nowMs);
 }
@@ -306,7 +343,34 @@ scene.add(insects.root);
 const eggSacs = new EggSacSystem();
 scene.add(eggSacs.group);
 
+const homeRetreats = new HomeRetreatSystem();
+scene.add(homeRetreats.group);
+
 const audio = new MicroAudioEngine();
+
+let lastLightingHour = -1;
+function syncDiurnalLighting(hour: number): void {
+  if (hour === lastLightingHour) return;
+  lastLightingHour = hour;
+  if (hour >= 21 || hour < 6) {
+    // Calm nocturnal ambiance: cooler moonlit key & gentler glare.
+    hemiLight.color.setHex(0xcbd5e1);
+    hemiLight.intensity = 1.18;
+    keyLight.color.setHex(0xe0f2fe);
+    keyLight.intensity = 1.85;
+  } else if (hour >= 17) {
+    // Warm golden dusk.
+    hemiLight.color.setHex(0xfef3c7);
+    hemiLight.intensity = 1.35;
+    keyLight.color.setHex(0xfde68a);
+    keyLight.intensity = 2.05;
+  } else {
+    hemiLight.color.setHex(0xf8fafc);
+    hemiLight.intensity = 1.45;
+    keyLight.color.setHex(0xfffbeb);
+    keyLight.intensity = 2.25;
+  }
+}
 
 const brains = new Map<
   string,
@@ -338,6 +402,11 @@ let config: AppConfig = {
   speechBubbles: true,
   aiProvider: 'gemini',
   aiModel: '',
+  quietHours: true,
+  focusMinutes: 25,
+  breakMinutes: 5,
+  assistantOverlay: true,
+  aiSaveHistory: true,
 };
 
 let interactiveMode: InteractiveMode = 'passive';
@@ -374,6 +443,7 @@ function updateViewport(w: number, h: number): void {
   keyLight.shadow.camera.top = screenH * 0.65;
   keyLight.shadow.camera.bottom = -screenH * 0.65;
   keyLight.shadow.camera.updateProjectionMatrix();
+  homeRetreats.syncFromConfig(config.pets, screenW, screenH);
 }
 
 function petSignature(p: PetProfile): string {
@@ -436,8 +506,11 @@ function applyConfig(next: AppConfig): void {
   if (langChanged) updateHud();
   audio.setMuted(next.audioMuted);
   audio.setVolume(next.audioVolume);
+  audio.setQuietHours(next.quietHours ?? true);
+  assistant.setDurations(next.focusMinutes ?? 25, next.breakMinutes ?? 5);
   syncPets(next.pets);
   eggSacs.syncFromConfig(next.eggs ?? [], screenW, screenH);
+  homeRetreats.syncFromConfig(next.pets, screenW, screenH);
 }
 
 function updatePetTooltip(cursorWorld: { x: number; y: number }): void {
@@ -519,7 +592,7 @@ window.addEventListener('mousedown', (e) => {
     const wy = screenH - e.clientY;
     const kinds: InsectKind[] = ['fruit_fly', 'mosquito', 'moth', 'firefly'];
     const kind = kinds[Math.floor(Math.random() * kinds.length)];
-    insects.spawnBug(kind, wx, wy, 12);
+    insects.spawnBug(kind, wx, wy, 12, true);
     audio.playSilkPluck(wx / screenW, 0.55);
   } else if (interactiveMode === 'pet' && e.button === 0) {
     const wx = e.clientX;
@@ -582,6 +655,13 @@ renderer.domElement.addEventListener('webglcontextlost', (e) => {
 async function init(): Promise<void> {
   const initialCfg = await invoke<AppConfig>('get_config');
   applyConfig(initialCfg);
+  try {
+    const storedAssist = await invoke<StoredAssistantState>('assistant_load');
+    assistant.restoreState(storedAssist, performance.now(), Date.now());
+  } catch (err: unknown) {
+    logWarn('assistant_load_failed', { error: String(err) });
+  }
+  syncDiurnalLighting(new Date().getHours());
 
   interactiveMode = await invoke<InteractiveMode>('get_interactive_mode');
   updateHud();
@@ -627,9 +707,11 @@ async function init(): Promise<void> {
           screenW * (0.2 + Math.random() * 0.6),
           screenH * (0.25 + Math.random() * 0.5),
           14,
+          true,
         );
       } else {
-        insects.spawnRandom(screenW, screenH);
+        const spawned = insects.spawnRandom(screenW, screenH);
+        spawned.userDropped = true;
       }
       audio.playSilkPluck(0.5, 0.4);
     } else if (action === 'clear_webs') {
@@ -639,6 +721,11 @@ async function init(): Promise<void> {
       // None free (or every spider already has a web) means nothing happens: a soft pluck says so.
       const started = [...brains.values()].some((entry) => entry.brain.triggerWeaveWeb(world, webs));
       if (!started) audio.playSilkPluck(0.5, 0.2);
+    } else if (action === 'build_home') {
+      const target = payload ? brains.get(payload) : brains.values().next().value;
+      if (target) {
+        target.brain.triggerBuildHome(world);
+      }
     } else if (action === 'assistant') {
       const cmd = parseAssistantCommand(payload);
       if (!cmd) {
@@ -647,6 +734,8 @@ async function init(): Promise<void> {
         void emitTo('control', 'assistant-error', 'assist.full').catch((err: unknown) =>
           logWarn('assistant_error_emit_failed', { error: String(err) }),
         );
+      } else {
+        saveAssistantState(performance.now());
       }
       nextAssistantStateMs = 0;
     } else if (action === 'call_pets') {
@@ -754,6 +843,15 @@ async function init(): Promise<void> {
       webs.step(dt, world.windows);
       webs.syncGeometry();
 
+      let hungryCount = 0;
+      let minFullness = 1.0;
+      for (const { brain } of brains.values()) {
+        if (!brain.isSated) hungryCount++;
+        if (brain.fullness < minFullness) minFullness = brain.fullness;
+      }
+      const nowHour = new Date().getHours();
+      syncDiurnalLighting(nowHour);
+
       insects.update(
         dt,
         screenW,
@@ -763,19 +861,36 @@ async function init(): Promise<void> {
         config.insectSpawnRate,
         (bx, _by) => audio.playSilkPluck(bx / screenW, 0.75),
         (bx, trapped) => audio.playWingBuzz(bx / screenW, trapped),
+        {
+          hungryCount,
+          minFullness,
+          nightTime: nowHour >= 20 || nowHour < 6,
+        },
       );
 
       const activePeekIds = new Set<number>();
       userActivity.update(dt, latestSnap.inputImpulse, Math.hypot(cursorWorld.vx, cursorWorld.vy));
       const nowSec = nowMs / 1000;
       const focusedNow = isUserFocused();
-      for (const ev of assistant.tick(nowMs)) announceAssistantEvent(ev, nowMs);
+      const assistantEvents = assistant.tick(nowMs);
+      if (assistantEvents.length > 0) {
+        for (const ev of assistantEvents) announceAssistantEvent(ev, nowMs);
+        saveAssistantState(nowMs);
+      }
       resolveTerritory(nowSec);
       if (nowMs >= nextAssistantStateMs) {
         nextAssistantStateMs = nowMs + 1000;
-        void emitTo('control', 'assistant-state', assistant.snapshot(nowMs)).catch((err: unknown) =>
+        const snap = assistant.snapshot(nowMs);
+        void emitTo('control', 'assistant-state', snap).catch((err: unknown) =>
           logWarn('assistant_state_emit_failed', { error: String(err) }),
         );
+        if (config.assistantOverlay && snap.phase !== 'idle') {
+          assistPillEl.textContent = `${snap.phase === 'break' ? t('assist.pillBreak') : `${snap.round}·`} ${formatOverlayClock(snap.remainingSec)}`;
+          assistPillEl.dataset.phase = snap.phase;
+          assistPillEl.classList.add('visible');
+        } else {
+          assistPillEl.classList.remove('visible');
+        }
       }
       if (config.speechBubbles) {
         const deferred = bubbleDirector.flush(nowSec, focusedNow);
@@ -819,6 +934,9 @@ async function init(): Promise<void> {
       for (const [petId, entry] of brains.entries()) {
         entry.brain.setTypingSpot(spot);
         entry.brain.setNeighbors(crowd.filter((c) => c.id !== petId));
+        const motherId = entry.brain.pet.parentId;
+        const motherBrain = motherId ? brains.get(motherId)?.brain : undefined;
+        entry.brain.setMotherPosition(motherBrain ? { x: motherBrain.pos.x, y: motherBrain.pos.y } : null);
         // Gentle passive cursor stroke detection when moving slowly over a spider
         if (interactiveMode === 'passive') {
           const distCursor = Math.hypot(cursorWorld.x - entry.brain.pos.x, cursorWorld.y - entry.brain.pos.y);
@@ -912,6 +1030,20 @@ async function init(): Promise<void> {
             },
             onSpinEggRequest: (pid, xNorm, yNorm) => {
               void invoke('lay_egg_sac_cmd', { petId: pid, xNorm, yNorm }).catch(() => {});
+            },
+            onHomeBuilt: (pid, xNorm, yNorm) => {
+              say(pid, 'home_built');
+              eggSacs.emitAffectionMotes(xNorm * screenW, yNorm * screenH, '#cbd5e1', 6);
+              void invoke<AppConfig>('set_pet_home', { petId: pid, xNorm, yNorm })
+                .then((updated) => applyConfig(updated))
+                .catch(() => {});
+            },
+            onGiftUser: (pid, gx) => {
+              say(pid, 'gift');
+              audio.playHappyTrill(gx / screenW);
+            },
+            onCuriousWave: (_pid, wx, wy) => {
+              eggSacs.emitAffectionMotes(wx, wy, '#fef08a', 4);
             },
           },
           config.eggs ?? [],
