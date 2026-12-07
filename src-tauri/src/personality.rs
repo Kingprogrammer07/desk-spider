@@ -8,7 +8,7 @@ pub const TRAIT_MIN: f64 = 0.05;
 pub const TRAIT_MAX: f64 = 0.95;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Personality {
     /// Tolerates a nearby cursor; high = flees later.
     pub boldness: f64,
@@ -20,6 +20,13 @@ pub struct Personality {
     pub playfulness: f64,
     /// Longer rests and naps, slower strolls.
     pub laziness: f64,
+}
+
+impl Default for Personality {
+    /// Missing traits in a partial or older record read as neutral.
+    fn default() -> Self {
+        Self::NEUTRAL
+    }
 }
 
 impl Personality {

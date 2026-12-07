@@ -14,6 +14,7 @@ describe('life story texts', () => {
     expect(formatDiaryDate('2026-12-07')).toBe('7-dek');
     expect(formatDiaryDate('2026-01-31')).toBe('31-yan');
     expect(formatDiaryDate('2026-13-01')).toBe('2026-13-01');
+    expect(formatDiaryDate('2026-00-07')).toBe('2026-00-07');
     expect(formatDiaryDate('kecha')).toBe('kecha');
   });
 

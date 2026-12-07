@@ -277,7 +277,12 @@ impl Default for AppConfig {
 pub struct SettingsState {
     pub path: PathBuf,
     pub config: Mutex<AppConfig>,
+    /// Last accepted `scare` per pet, so a misbehaving caller cannot drain trust in a loop.
+    pub last_scare: Mutex<std::collections::HashMap<String, std::time::Instant>>,
 }
+
+/// Matches the overlay's own throttle; the backend enforces it too.
+pub const SCARE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Returns local calendar YYYY-MM-DD using Win32 GetLocalTime on Windows.
 pub fn current_local_ymd() -> String {
@@ -397,12 +402,23 @@ pub fn default_config_path() -> PathBuf {
     PathBuf::from("DeskSpiderPet_config.json")
 }
 
+/// The Terrarium input allows 20; older or hand-edited configs are cut here.
+pub const MAX_PET_NAME_CHARS: usize = 40;
+
 pub fn sanitize_config(mut cfg: AppConfig) -> AppConfig {
     let today = current_local_ymd();
     if cfg.pets.is_empty() {
         cfg.pets.push(PetProfile::default());
     }
+    // Ids key care actions, eggs, lineage and deletion: two pets must never share one.
+    for i in 1..cfg.pets.len() {
+        let (before, rest) = cfg.pets.split_at_mut(i);
+        if before.iter().any(|p| p.id == rest[0].id) {
+            rest[0].id = unique_pet_id(before, &rest[0].id);
+        }
+    }
     for pet in &mut cfg.pets {
+        pet.journal.retain(|e| e.kind != JournalKind::Unknown);
         pet.scale = pet.scale.clamp(0.55, 2.2);
         pet.level = pet.level.max(1);
         pet.generation = pet.generation.max(1);
@@ -421,6 +437,9 @@ pub fn sanitize_config(mut cfg: AppConfig) -> AppConfig {
         recompute_mood(pet);
         if pet.name.trim().is_empty() {
             pet.name = "Spider".to_string();
+        }
+        if pet.name.chars().count() > MAX_PET_NAME_CHARS {
+            pet.name = pet.name.chars().take(MAX_PET_NAME_CHARS).collect();
         }
         pet.personality = Some(match pet.personality {
             Some(p) => p.clamped(),
@@ -447,11 +466,51 @@ pub fn sanitize_config(mut cfg: AppConfig) -> AppConfig {
     cfg
 }
 
+/// Applies a config sent by the Terrarium without letting it roll back progress.
+///
+/// The UI may only change settings and each spider's look (name, species, scale, tint),
+/// add pets or remove them. Everything the backend computes (stats, XP, trust, traits,
+/// diary, lineage, eggs) is taken from `current`, so a stale UI copy can never undo a
+/// level-up that happened in the meantime. New pets start from fresh defaults.
+pub fn merge_client_config(current: &AppConfig, incoming: AppConfig) -> AppConfig {
+    let mut merged = incoming;
+    merged.eggs = current.eggs.clone();
+    merged.pets = merged
+        .pets
+        .into_iter()
+        .map(|client| {
+            let mut pet = match current.pets.iter().find(|p| p.id == client.id) {
+                Some(existing) => existing.clone(),
+                None => PetProfile {
+                    id: client.id.clone(),
+                    ..PetProfile::default()
+                },
+            };
+            pet.name = client.name;
+            pet.species = client.species;
+            pet.scale = client.scale;
+            pet.tint_hex = client.tint_hex;
+            pet
+        })
+        .collect();
+    merged
+}
+
 pub fn load_config(path: &Path) -> AppConfig {
     let mut cfg = match fs::read_to_string(path) {
         Ok(raw) => match serde_json::from_str::<AppConfig>(&raw) {
             Ok(parsed) => sanitize_config(parsed),
-            Err(_) => AppConfig::default(),
+            Err(err) => {
+                // Keep the unreadable file: the next save would otherwise overwrite the user's spiders.
+                let backup = path.with_extension("json.corrupt");
+                let kept = fs::write(&backup, &raw).is_ok();
+                eprintln!(
+                    "{{\"level\":\"error\",\"event\":\"config_parse_failed\",\"line\":{},\"backup_saved\":{}}}",
+                    err.line(),
+                    kept
+                );
+                AppConfig::default()
+            }
         },
         Err(_) => AppConfig::default(),
     };
@@ -477,6 +536,9 @@ pub struct CareStepResult {
     pub unlocked_daily_growth: bool,
 }
 
+/// The richest real event (a firefly) is worth 5 XP; anything above this is not a real event.
+pub const MAX_XP_PER_ACTION: u32 = 10;
+
 pub fn apply_care_action(
     pet: &mut PetProfile,
     kind: CareActionKind,
@@ -489,6 +551,7 @@ pub fn apply_care_action(
         pet.last_active_date = today_ymd.to_string();
     }
 
+    let xp_gain = xp_gain.min(MAX_XP_PER_ACTION);
     let level_before = pet.level;
     let stage_before = pet.stage;
     let tier_before = journal::trust_tier_index(pet.trust);
@@ -589,6 +652,17 @@ pub fn apply_care_action(
         molted,
         unlocked_daily_growth,
     }
+}
+
+/// `preferred`, or `preferred-2`, `-3`, ... if another pet already uses it.
+fn unique_pet_id(pets: &[PetProfile], preferred: &str) -> String {
+    if !pets.iter().any(|p| p.id == preferred) {
+        return preferred.to_string();
+    }
+    (2u32..)
+        .map(|n| format!("{preferred}-{n}"))
+        .find(|candidate| !pets.iter().any(|p| &p.id == candidate))
+        .expect("an unused id always exists")
 }
 
 fn stage_index(stage: LifeStage) -> u32 {
@@ -709,7 +783,7 @@ pub fn hatch_egg_sac(
         .filter(|s| !s.is_empty())
         .unwrap_or(default_child);
 
-    let child_id = format!("pet-{}-g{}", cfg.pets.len() + 1, egg.generation);
+    let child_id = unique_pet_id(&cfg.pets, &format!("pet-{}-g{}", cfg.pets.len() + 1, egg.generation));
     let mut child_journal = Vec::new();
     journal::record(&mut child_journal, today_ymd, JournalKind::Hatched, egg.generation);
     let child = PetProfile {
@@ -805,6 +879,135 @@ mod tests {
         assert_eq!(child.journal[0].kind, JournalKind::Hatched);
         assert_eq!(child.parent_id.as_deref(), Some(mother_id.as_str()));
         assert_eq!(child.journal[0].value, child.generation);
+    }
+
+    #[test]
+    fn hatch_ids_stay_unique_after_a_sibling_is_removed() {
+        let today = "2026-12-07";
+        let mut cfg = AppConfig::default();
+        cfg.sandbox_growth = true;
+        let mother = cfg.pets[0].id.clone();
+        let hatch = |cfg: &mut AppConfig| {
+            let egg = lay_egg_sac(cfg, &mother, 0.5, 0.5, today).expect("egg");
+            hatch_egg_sac(cfg, &egg.id, None, today).expect("hatch").id
+        };
+        let first = hatch(&mut cfg);
+        let _second = hatch(&mut cfg);
+        cfg.pets.retain(|p| p.id != first);
+        let third = hatch(&mut cfg);
+        let mut ids: Vec<&str> = cfg.pets.iter().map(|p| p.id.as_str()).collect();
+        let total = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), total, "duplicate pet id after hatching {third}");
+    }
+
+    #[test]
+    fn duplicate_ids_in_a_saved_config_are_repaired() {
+        let mut cfg = AppConfig::default();
+        let mut twin = cfg.pets[0].clone();
+        twin.name = "Twin".to_string();
+        cfg.pets.push(twin);
+        let clean = sanitize_config(cfg);
+        assert_ne!(clean.pets[0].id, clean.pets[1].id);
+    }
+
+    #[test]
+    fn unknown_diary_kinds_or_partial_traits_do_not_wipe_the_config() {
+        let path = temp_file("lenient_contract");
+        let mut value = serde_json::to_value(AppConfig::default()).unwrap();
+        let pet = &mut value["pets"][0];
+        pet["name"] = serde_json::json!("Keeper");
+        pet["level"] = serde_json::json!(9);
+        pet["journal"] = serde_json::json!([
+            { "dateYmd": "2026-12-01", "kind": "from_the_future", "value": 1 },
+            { "dateYmd": "2026-12-02", "kind": "level_up", "value": 9 }
+        ]);
+        pet["personality"] = serde_json::json!({ "boldness": 0.9 });
+        fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+
+        let loaded = load_config(&path);
+        assert_eq!(loaded.pets[0].name, "Keeper");
+        assert_eq!(loaded.pets[0].level, 9);
+        assert_eq!(loaded.pets[0].journal.len(), 1, "unknown kinds are dropped, known ones kept");
+        let traits = loaded.pets[0].personality.unwrap();
+        assert!((traits.boldness - 0.9).abs() < 1e-9);
+        assert!((traits.laziness - 0.5).abs() < 1e-9);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn unreadable_config_is_backed_up_before_defaults_are_used() {
+        let path = temp_file("corrupt_backup");
+        fs::write(&path, "{ not json").unwrap();
+        let loaded = load_config(&path);
+        assert_eq!(loaded.pets.len(), 1);
+        let backup = path.with_extension("json.corrupt");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "{ not json");
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&backup);
+    }
+
+    #[test]
+    fn client_save_keeps_backend_owned_progress() {
+        let today = "2026-12-07";
+        let mut current = AppConfig::default();
+        current.pets[0].daily = DailyCareState::fresh(today);
+        apply_care_action(&mut current.pets[0], CareActionKind::Feed, 6, today, true);
+        let progressed = current.pets[0].clone();
+
+        // A stale Terrarium copy renames the spider and toggles a setting, but also carries old stats
+        let mut incoming = AppConfig::default();
+        incoming.pets[0].id = progressed.id.clone();
+        incoming.pets[0].name = "Renamed".to_string();
+        incoming.pets[0].xp = 999;
+        incoming.pets[0].trust = 100.0;
+        incoming.pets[0].journal.clear();
+        incoming.window_climbing = false;
+
+        let merged = merge_client_config(&current, incoming);
+        let pet = &merged.pets[0];
+        assert_eq!(pet.name, "Renamed");
+        assert!(!merged.window_climbing);
+        assert_eq!(pet.xp, progressed.xp);
+        assert_eq!(pet.level, progressed.level);
+        assert_eq!(pet.trust, progressed.trust);
+        assert_eq!(pet.journal, progressed.journal);
+        assert_eq!(merged.eggs, current.eggs);
+    }
+
+    #[test]
+    fn a_new_pet_from_the_client_starts_fresh() {
+        let current = AppConfig::default();
+        let mut incoming = current.clone();
+        let mut newcomer = PetProfile::default();
+        newcomer.id = "pet-new".to_string();
+        newcomer.level = 50;
+        newcomer.trust = 100.0;
+        newcomer.parent_id = Some("pet-1".to_string());
+        incoming.pets.push(newcomer);
+        let merged = sanitize_config(merge_client_config(&current, incoming));
+        let pet = merged.pets.iter().find(|p| p.id == "pet-new").unwrap();
+        assert_eq!(pet.level, 1);
+        assert!(pet.trust < 50.0);
+        assert_eq!(pet.parent_id, None);
+    }
+
+    #[test]
+    fn overlong_names_are_cut() {
+        let mut cfg = AppConfig::default();
+        cfg.pets[0].name = "x".repeat(500);
+        assert_eq!(sanitize_config(cfg).pets[0].name.chars().count(), MAX_PET_NAME_CHARS);
+    }
+
+    #[test]
+    fn xp_per_care_action_is_capped() {
+        let today = "2026-12-07";
+        let mut pet = PetProfile::default();
+        pet.daily = DailyCareState::fresh(today);
+        apply_care_action(&mut pet, CareActionKind::Feed, u32::MAX, today, true);
+        assert!(pet.level <= 2, "one action cannot skip levels (level {})", pet.level);
+        assert!(pet.xp <= MAX_XP_PER_ACTION, "no banked XP left over (xp {})", pet.xp);
     }
 
     #[test]

@@ -19,7 +19,7 @@ use overlay::{
 };
 use settings::{
     apply_care_action, current_local_ymd, default_config_path, hatch_egg_sac, lay_egg_sac,
-    load_config, rollover_calendar_day, sanitize_config, save_config, warm_egg_sac, AppConfig,
+    load_config, merge_client_config, rollover_calendar_day, sanitize_config, SCARE_COOLDOWN, save_config, warm_egg_sac, AppConfig,
     CareActionKind, CareStepResult, EggSacRecord, PetProfile, SettingsState,
 };
 use win32_tracker::{query_virtual_bounds, sample_desktop_snapshot};
@@ -35,7 +35,11 @@ fn save_config_cmd(
     state: State<'_, SettingsState>,
     config: AppConfig,
 ) -> Result<AppConfig, String> {
-    let clean = sanitize_config(config);
+    // The UI may change settings and looks only; progress stays the backend's (see merge_client_config).
+    let clean = {
+        let current = state.config.lock().unwrap();
+        sanitize_config(merge_client_config(&current, config))
+    };
     let prev_multi = state.config.lock().unwrap().multi_monitor;
     let prev_auto = state.config.lock().unwrap().autostart;
 
@@ -72,7 +76,8 @@ struct AlbumInfo {
 }
 
 /// Saves a Terrarium studio portrait (PNG bytes of the 3D preview canvas only).
-#[tauri::command]
+/// Async so decoding and writing the image never blocks the main (UI) thread.
+#[tauri::command(async)]
 fn save_album_photo(state: State<'_, SettingsState>, pet_id: String, png: Vec<u8>) -> Result<AlbumInfo, String> {
     let pet_name = {
         let cfg = state.config.lock().unwrap();
@@ -100,7 +105,11 @@ fn album_info(state: State<'_, SettingsState>) -> AlbumInfo {
 fn open_album_folder(state: State<'_, SettingsState>) -> Result<(), String> {
     let dir = album::album_dir(&state.path);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Albom papkasini yaratib bo‘lmadi: {e}"))?;
-    std::process::Command::new("explorer")
+    // Absolute path: never pick up an explorer.exe planted next to the app.
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let explorer = std::path::PathBuf::from(system_root).join("explorer.exe");
+    let dir = dir.canonicalize().unwrap_or(dir);
+    std::process::Command::new(explorer)
         .arg(&dir)
         .spawn()
         .map(|_| ())
@@ -155,6 +164,15 @@ fn record_care_action(
     action: CareActionKind,
     xp_gain: Option<u32>,
 ) -> Result<FeedOutcome, String> {
+    if action == CareActionKind::Scare {
+        let mut last = state.last_scare.lock().unwrap();
+        let now = Instant::now();
+        if last.get(&pet_id).is_some_and(|t| now.duration_since(*t) < SCARE_COOLDOWN) {
+            let config = state.config.lock().unwrap().clone();
+            return Ok(FeedOutcome { config, molted: false, unlocked_daily_growth: false });
+        }
+        last.insert(pet_id.clone(), now);
+    }
     let today = current_local_ymd();
     let mut cfg = state.config.lock().unwrap();
     rollover_calendar_day(&mut cfg, &today);
@@ -432,6 +450,7 @@ pub fn run() {
         .manage(SettingsState {
             path: cfg_path,
             config: Mutex::new(initial_cfg.clone()),
+            last_scare: Mutex::new(std::collections::HashMap::new()),
         })
         .manage(OverlayRuntimeState::default())
         .invoke_handler(tauri::generate_handler![

@@ -40,7 +40,8 @@ const MONTHS = ['yan', 'fev', 'mar', 'apr', 'may', 'iyn', 'iyl', 'avg', 'sen', '
 export function formatDiaryDate(ymd: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
   if (!m) return ymd;
-  const month = MONTHS.at(Number(m[2]) - 1);
+  const monthNo = Number(m[2]);
+  const month = monthNo >= 1 && monthNo <= 12 ? MONTHS.at(monthNo - 1) : undefined;
   return month ? `${Number(m[3])}-${month}` : ymd;
 }
 

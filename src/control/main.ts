@@ -434,12 +434,15 @@ function renderEggs(): void {
     const ready = egg.incubation >= 0.999;
     const card = document.createElement('div');
     card.className = 'egg-card';
-    card.innerHTML = `
-      <div class="egg-info">
-        <strong>${egg.motherName} tuxumi · Nasl #${egg.generation}</strong>
-        <span>Inkubatsiya: ${pct}% (${egg.warmChecksToday}/2 bugun isitildi)</span>
-      </div>
-    `;
+    // textContent only: the mother's name is user-provided.
+    const info = document.createElement('div');
+    info.className = 'egg-info';
+    const title = document.createElement('strong');
+    title.textContent = `${egg.motherName} tuxumi · Nasl #${egg.generation}`;
+    const sub = document.createElement('span');
+    sub.textContent = `Inkubatsiya: ${pct}% (${egg.warmChecksToday}/2 bugun isitildi)`;
+    info.append(title, sub);
+    card.appendChild(info);
     const btn = document.createElement('button');
     if (ready) {
       btn.className = 'btn-hatch';

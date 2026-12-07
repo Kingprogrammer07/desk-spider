@@ -1,7 +1,8 @@
 //! Photo album: PNG portraits of a spider rendered in the Terrarium studio.
 //! Only the 3D preview canvas is ever saved, never the desktop (AGENTS.md §3 privacy).
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -9,6 +10,8 @@ const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 /// A studio portrait is well under this; anything bigger is not one of ours.
 pub const MAX_PHOTO_BYTES: usize = 8 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 24;
+/// Keeps a runaway caller from filling the disk (500 x ~0.3 MB studio shots).
+pub const MAX_PHOTOS: usize = 500;
 
 /// `<config dir>/album`, next to config.json.
 pub fn album_dir(config_path: &Path) -> PathBuf {
@@ -36,20 +39,46 @@ pub fn safe_file_stem(name: &str) -> String {
 
 /// Validates and writes one PNG; returns the saved file's path.
 pub fn save_photo(dir: &Path, pet_name: &str, date_ymd: &str, png: &[u8]) -> Result<PathBuf, String> {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    save_photo_at(dir, pet_name, date_ymd, millis, png, MAX_PHOTOS)
+}
+
+/// `save_photo` with an explicit timestamp and album limit (for tests). Never overwrites a file.
+pub fn save_photo_at(
+    dir: &Path,
+    pet_name: &str,
+    date_ymd: &str,
+    stamp: u128,
+    png: &[u8],
+    max_photos: usize,
+) -> Result<PathBuf, String> {
     if png.len() < PNG_SIGNATURE.len() || png[..PNG_SIGNATURE.len()] != PNG_SIGNATURE {
         return Err("Surat PNG formatida emas.".to_string());
     }
     if png.len() > MAX_PHOTO_BYTES {
         return Err("Surat juda katta.".to_string());
     }
+    if count_photos(dir) >= max_photos {
+        return Err(format!("Albom to‘la ({max_photos} ta surat). Eskilarini o‘chirib, qayta urinib ko‘ring."));
+    }
     fs::create_dir_all(dir).map_err(|e| format!("Albom papkasini yaratib bo‘lmadi: {e}"))?;
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let path = dir.join(format!("{}_{}_{}.png", date_ymd, millis, safe_file_stem(pet_name)));
-    fs::write(&path, png).map_err(|e| format!("Suratni saqlab bo‘lmadi: {e}"))?;
-    Ok(path)
+    let stem = format!("{}_{}_{}", date_ymd, stamp, safe_file_stem(pet_name));
+    for attempt in 0..100u32 {
+        let name = if attempt == 0 { format!("{stem}.png") } else { format!("{stem}_{attempt}.png") };
+        let path = dir.join(name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(png).map_err(|e| format!("Suratni saqlab bo‘lmadi: {e}"))?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Suratni saqlab bo‘lmadi: {e}")),
+        }
+    }
+    Err("Suratni saqlab bo‘lmadi: bo‘sh fayl nomi topilmadi.".to_string())
 }
 
 pub fn count_photos(dir: &Path) -> usize {
@@ -100,6 +129,26 @@ mod tests {
         assert_eq!(path.parent().unwrap(), dir.as_path());
         assert!(path.file_name().unwrap().to_string_lossy().starts_with("2026-12-07_"));
         assert_eq!(count_photos(&dir), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn photos_taken_in_the_same_millisecond_do_not_overwrite_each_other() {
+        let dir = temp_album("collide");
+        let a = save_photo_at(&dir, "Vesper", "2026-12-07", 42, &tiny_png(), 10).unwrap();
+        let b = save_photo_at(&dir, "Vesper", "2026-12-07", 42, &tiny_png(), 10).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(count_photos(&dir), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_full_album_refuses_more_photos() {
+        let dir = temp_album("quota");
+        for i in 0..3 {
+            save_photo_at(&dir, "Vesper", "2026-12-07", i, &tiny_png(), 3).unwrap();
+        }
+        assert!(save_photo_at(&dir, "Vesper", "2026-12-07", 9, &tiny_png(), 3).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 

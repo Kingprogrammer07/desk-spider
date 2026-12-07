@@ -26,6 +26,9 @@ pub enum JournalKind {
     EggLaid,
     /// Care streak milestone (value: days).
     CareStreak,
+    /// A kind written by a newer app version; dropped on load instead of rejecting the config.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
