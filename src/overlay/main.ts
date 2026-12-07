@@ -26,8 +26,14 @@ import {
 } from '../engine/cursorInteraction';
 import { PetTooltip } from './petTooltip';
 import { UserActivityTracker } from '../engine/userActivity';
+import { BubbleDirector, type BubbleEvent } from '../engine/bubbleDirector';
+import { FOCUS_THRESHOLD } from '../engine/activityPlanner';
+import { SpeechBubbles } from './speechBubbles';
+import { allFacts } from '../shared/science';
+import { trustTier, trustTierLabel } from '../shared/trust';
+import type { SpiderSpeciesId } from '../shared/types';
 import { logWarn } from '../shared/log';
-import { setLang, t } from '../shared/i18n';
+import { getLang, setLang, t } from '../shared/i18n';
 import { SilkDraglinePool, WebSystem } from '../engine/webPhysics';
 import { WindowWorld } from '../engine/windowWorld';
 import type { CareActionKind } from '../shared/types';
@@ -42,6 +48,57 @@ let tooltipPetId: string | null = null;
 const tooltipCandidates: Array<{ id: string; x: number; y: number; brain: SpiderBrain }> = [];
 let lastSilkSnapMs = 0;
 const userActivity = new UserActivityTracker();
+const speechBubbles = new SpeechBubbles(document.body);
+const bubbleDirector = new BubbleDirector();
+/** Each species has its own chatter pitch. */
+const VOICE_HZ: Record<SpiderSpeciesId, number> = { jumping: 780, wolf: 520, black_widow: 640 };
+let nextFactAtSec = 300 + Math.random() * 300;
+let nextHungerCheckSec = 30;
+let lastIdleSec = 0;
+
+function bubbleText(event: BubbleEvent, pet: PetProfile): string {
+  switch (event) {
+    case 'level_up':
+      return t('bubble.levelUp', { lvl: pet.level });
+    case 'trust_up':
+      return t('bubble.trustUp', { tier: trustTierLabel(trustTier(pet.trust)) });
+    case 'hungry':
+      return t('bubble.hungry');
+    case 'welcome_back':
+      return t('bubble.welcome');
+    case 'yum':
+      return t('bubble.yum');
+    case 'called':
+      return t('bubble.called');
+    case 'ride':
+      return t('bubble.ride');
+    case 'scared':
+      return t('bubble.scared');
+    case 'fact': {
+      const facts = allFacts(getLang());
+      const fact = facts[Math.floor(Math.random() * facts.length)];
+      return t('bubble.fact', { fact: fact ? fact.text : '' });
+    }
+  }
+}
+
+function showBubble(petId: string, event: BubbleEvent, nowMs: number): void {
+  const entry = brains.get(petId);
+  if (!entry) return;
+  const text = bubbleText(event, entry.brain.pet);
+  speechBubbles.show(petId, text, nowMs);
+  const words = text.split(/\s+/).filter(Boolean).length;
+  audio.playChatterBlips(entry.brain.pos.x / screenW, Math.ceil(words * 1.5), VOICE_HZ[entry.brain.pet.species]);
+}
+
+/** Asks the director whether `petId` may speak now; renders the bubble if so. */
+function say(petId: string, event: BubbleEvent): void {
+  if (!config.speechBubbles) return;
+  const nowMs = performance.now();
+  const focused = config.focusMode && userActivity.focus >= FOCUS_THRESHOLD;
+  const ok = bubbleDirector.offer({ petId, event }, nowMs / 1000, focused);
+  if (ok) showBubble(ok.petId, ok.event, nowMs);
+}
 
 /** Minimum gap between rewarded/penalised relationship events per spider, so none can be farmed. */
 const CARE_EVENT_COOLDOWN_MS: Record<'call' | 'ride' | 'scare', number> = {
@@ -185,6 +242,7 @@ let config: AppConfig = {
   aggression: 0.65,
   focusMode: true,
   language: 'uz',
+  speechBubbles: true,
 };
 
 let interactiveMode: InteractiveMode = 'passive';
@@ -272,6 +330,12 @@ function syncPets(pets: PetProfile[]): void {
 
 function applyConfig(next: AppConfig): void {
   const langChanged = next.language !== config.language;
+  for (const pet of next.pets) {
+    const before = config.pets.find((p) => p.id === pet.id);
+    if (!before) continue;
+    if (pet.level > before.level) say(pet.id, 'level_up');
+    else if (trustTier(pet.trust) !== trustTier(before.trust) && pet.trust > before.trust) say(pet.id, 'trust_up');
+  }
   config = next;
   setLang(next.language);
   if (langChanged) updateHud();
@@ -581,6 +645,35 @@ async function init(): Promise<void> {
 
       const activePeekIds = new Set<number>();
       userActivity.update(dt, latestSnap.inputImpulse, Math.hypot(cursorWorld.vx, cursorWorld.vy));
+      const nowSec = nowMs / 1000;
+      const focusedNow = config.focusMode && userActivity.focus >= FOCUS_THRESHOLD;
+      if (config.speechBubbles) {
+        const deferred = bubbleDirector.flush(nowSec, focusedNow);
+        if (deferred) showBubble(deferred.petId, deferred.event, nowMs);
+        // Welcome back after 5+ minutes away: the trusting spider nearest the cursor speaks.
+        if (lastIdleSec >= 300 && userActivity.idleSec < 2) {
+          let nearest: string | null = null;
+          let best = Infinity;
+          for (const [id, entry] of brains) {
+            const d = Math.hypot(entry.brain.pos.x - cursorWorld.x, entry.brain.pos.y - cursorWorld.y);
+            if ((entry.brain.pet.trust ?? 0) >= 24 && d < best) {
+              best = d;
+              nearest = id;
+            }
+          }
+          if (nearest) say(nearest, 'welcome_back');
+        }
+        if (nowSec >= nextHungerCheckSec) {
+          nextHungerCheckSec = nowSec + 30;
+          for (const [id, entry] of brains) if ((entry.brain.pet.hunger ?? 100) < 30) say(id, 'hungry');
+        }
+        if (nowSec >= nextFactAtSec && brains.size > 0) {
+          nextFactAtSec = nowSec + 600 + Math.random() * 300;
+          const ids = [...brains.keys()];
+          say(ids[Math.floor(Math.random() * ids.length)], 'fact');
+        }
+      }
+      lastIdleSec = userActivity.idleSec;
       const focus = config.focusMode ? userActivity.focus : 0;
 
       for (const [petId, entry] of brains.entries()) {
@@ -624,6 +717,7 @@ async function init(): Promise<void> {
             onStep: (x, _y, spd) => audio.playStep(x / screenW, spd),
             onSilkPluck: (x, _y, str) => audio.playSilkPluck(x / screenW, str),
             onFeedBug: (pid, bugId, bx) => {
+              say(pid, 'yum');
               audio.playCrunch(bx / screenW);
               const bug = insects.bugs.find((b) => b.id === bugId);
               const xp = bug ? bug.xpValue : 2;
@@ -660,15 +754,18 @@ async function init(): Promise<void> {
               });
             },
             onAnsweredCall: (pid, ax, ay) => {
+              say(pid, 'called');
               eggSacs.emitAffectionMotes(ax, ay, '#f472b6', 9);
               audio.playHappyTrill(ax / screenW);
               if (careEventAllowed(pid, 'call', nowMs)) recordCare(pid, 'play', 1);
             },
             onRideStart: (pid, rx) => {
+              say(pid, 'ride');
               audio.playHappyTrill(rx / screenW);
               if (careEventAllowed(pid, 'ride', nowMs)) recordCare(pid, 'pet', 1);
             },
             onCursorScare: (pid) => {
+              say(pid, 'scared');
               if (careEventAllowed(pid, 'scare', nowMs)) recordCare(pid, 'scare', 0);
             },
             onSpinEggRequest: (pid, xNorm, yNorm) => {
@@ -687,6 +784,15 @@ async function init(): Promise<void> {
 
       world.syncOccluders(activePeekIds);
       updatePetTooltip(cursorWorld);
+      speechBubbles.update(nowMs, screenW, (petId) => {
+        const entry = brains.get(petId);
+        if (!entry || entry.brain.getPeekingWindowId() !== null) return null;
+        return {
+          x: entry.brain.pos.x,
+          y: screenH - entry.brain.pos.y,
+          r: entry.brain.spec.bodyLengthPx * entry.brain.pet.scale,
+        };
+      });
 
       // Fade out shed exoskeletons
       for (let i = exuvias.length - 1; i >= 0; i--) {

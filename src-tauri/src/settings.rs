@@ -218,6 +218,9 @@ pub struct AppConfig {
     /// UI language (uz default, en, ru).
     #[serde(default)]
     pub language: Language,
+    /// Spiders "say" short lines in bubbles (with chatter blips).
+    #[serde(default = "default_true")]
+    pub speech_bubbles: bool,
 }
 
 impl Default for PetProfile {
@@ -275,6 +278,7 @@ impl Default for AppConfig {
             aggression: 0.65,
             focus_mode: true,
             language: Language::Uz,
+            speech_bubbles: true,
         }
     }
 }
@@ -1067,9 +1071,11 @@ mod tests {
         let mut value = serde_json::to_value(AppConfig::default()).unwrap();
         value.as_object_mut().unwrap().remove("focusMode");
         value.as_object_mut().unwrap().remove("language");
+        value.as_object_mut().unwrap().remove("speechBubbles");
         let parsed: AppConfig = serde_json::from_value(value).expect("legacy config parses");
         assert!(parsed.focus_mode);
         assert_eq!(parsed.language, Language::Uz);
+        assert!(parsed.speech_bubbles);
     }
 
     #[test]

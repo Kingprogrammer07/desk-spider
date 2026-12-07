@@ -28,6 +28,7 @@ function defaultConfig(): AppConfig {
     aggression: 0.7,
     focusMode: true,
     language: 'uz',
+    speechBubbles: true,
   };
 }
 
@@ -541,6 +542,27 @@ describe('Biological Spider AI State Machine', () => {
       brain.update(0.02, world, webs, far, 0, null, preys, defaultConfig(), 'passive');
     }
     expect(preys[0].consumed).toBe(true);
+    rig.dispose();
+  });
+
+  it('walks out of the window the user is typing in and stays out', () => {
+    const spec = getSpeciesSpec('wolf');
+    const rig = new SpiderRig(spec, { x: 1000, y: 450, z: 0 }, 0);
+    const brain = new SpiderBrain({ ...defaultPet(), stage: 'spiderling' }, spec, rig, { x: 1000, y: 450, z: 0 }, 4);
+    brain.hourOfDay = () => 14;
+    const world = new WindowWorld();
+    // Win32 top-down: window at x 800..1300, y 200..700 (screen 1707x960)
+    world.sync([{ id: 1, x: 800, y: 200, w: 500, h: 500, isForeground: true, zIndex: 0 }], 1707, 960);
+    const webs = new WebSystem();
+    const cfg = { ...defaultConfig(), windowClimbing: false, windowPeeking: false };
+    const inside = () => brain.pos.x > 770 && brain.pos.x < 1330 && brain.pos.y > 230 && brain.pos.y < 790;
+    let insideLate = 0;
+    for (let i = 0; i < 2500; i++) {
+      brain.setUserActivity(1, 0);
+      brain.update(0.03, world, webs, { x: 100, y: 100, vx: 0, vy: 0 }, 0, null, [], cfg, 'passive');
+      if (i > 500 && inside()) insideLate++;
+    }
+    expect(insideLate).toBe(0);
     rig.dispose();
   });
 });

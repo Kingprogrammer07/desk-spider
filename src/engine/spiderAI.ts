@@ -14,7 +14,15 @@ import {
   cursorFleeRadius,
   isCursorThreatening,
 } from './cursorInteraction';
-import { type Activity, isWeavingHour, pickActivity, scoreActivities, traitScale } from './activityPlanner';
+import {
+  type Activity,
+  FOCUS_THRESHOLD,
+  isWeavingHour,
+  pickActivity,
+  scoreActivities,
+  traitScale,
+} from './activityPlanner';
+import { type Rect, focusZone, insideRect, nearestExit } from './focusZone';
 import type { Vec3 } from './ikGait';
 import { CALLABLE_TRUST, RIDE_CURSOR_TRUST } from '../shared/trust';
 import { SPIDER_SCIENCE } from '../shared/science';
@@ -185,6 +193,8 @@ export class SpiderBrain {
   /** What the user is doing (fed by the overlay): 0-1 focus and seconds since last input. */
   private userFocus = 0;
   private userIdleSec = 0;
+  /** While the user types: the window they type in, which the spider keeps out of. */
+  private avoidZone: Rect | null = null;
 
   private readonly wrapDuration = 2.4;
   private readonly feedDuration = 4.2;
@@ -419,12 +429,40 @@ export class SpiderBrain {
 
   private pickRandomWanderTarget(screenW: number, screenH: number): void {
     const pad = 64;
-    this.targetPos = {
-      x: pad + this.rand() * Math.max(100, screenW - pad * 2),
-      y: pad + this.rand() * Math.max(100, screenH - pad * 2),
-      z: 0,
-    };
+    for (let attempt = 0; attempt < 8; attempt++) {
+      this.targetPos = {
+        x: pad + this.rand() * Math.max(100, screenW - pad * 2),
+        y: pad + this.rand() * Math.max(100, screenH - pad * 2),
+        z: 0,
+      };
+      if (!this.avoidZone || !insideRect(this.targetPos, this.avoidZone)) return;
+    }
   }
+
+  /**
+   * Keeps out of the window the user is typing in: a spider inside it walks to the
+   * nearest point outside. Busy states (eating, weaving, molting...) finish first.
+   */
+  private keepOutOfTypingWindow(world: WindowWorld, mode: InteractiveMode): void {
+    this.avoidZone =
+      mode === 'passive' && this.userFocus >= FOCUS_THRESHOLD ? focusZone(world.windows, world.screenW, world.screenH) : null;
+    const zone = this.avoidZone;
+    if (!zone || !SpiderBrain.LEAVE_ZONE_STATES.has(this.state) || !insideRect(this.pos, zone)) return;
+    if (this.state === 'WANDER' && !insideRect(this.targetPos, zone)) return; // already leaving
+    const exit = nearestExit(this.pos, zone, world.screenW, world.screenH);
+    if (!exit) return;
+    this.transitionTo('WANDER', 8.0);
+    this.targetPos = { x: exit.x, y: exit.y, z: 0 };
+  }
+
+  private static readonly LEAVE_ZONE_STATES: ReadonlySet<SpiderState> = new Set<SpiderState>([
+    'IDLE_BREATHE',
+    'GROOM',
+    'WANDER',
+    'COMPANION_PERCH',
+    'CLIMB_WINDOW',
+    'CURL_SLEEP',
+  ]);
 
   update(
     dt: number,
@@ -477,6 +515,8 @@ export class SpiderBrain {
         }
       }
     }
+
+    this.keepOutOfTypingWindow(world, mode);
 
     const fledFromCursor =
       mode === 'passive' && this.maybeFleeFromCursor(cursor, distToCursor, cursorSpeed, world, safeDt, callbacks);
@@ -1349,7 +1389,10 @@ export class SpiderBrain {
         this.transitionTo('IDLE_BREATHE', (1.5 + this.rand() * 2.0) * traitScale(laziness, 0.5) * (1 + this.userFocus));
         return;
       case 'retreat_to_edge': {
-        const edge = nearestScreenEdgePoint(this.pos, world.screenW, world.screenH, 40);
+        let edge = nearestScreenEdgePoint(this.pos, world.screenW, world.screenH, 40);
+        if (this.avoidZone && insideRect(edge, this.avoidZone)) {
+          edge = nearestExit(this.pos, this.avoidZone, world.screenW, world.screenH) ?? edge;
+        }
         if (Math.hypot(edge.x - this.pos.x, edge.y - this.pos.y) > 30) {
           this.targetPos = { x: edge.x, y: edge.y, z: 0 };
           this.transitionTo('WANDER', 8.0);

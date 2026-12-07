@@ -134,6 +134,8 @@ export const uz = {
   'toggle.multiMonitor.desc': 'Barcha ulangan ekranlarni yagona hudud sifatida ishlatadi',
   'toggle.focusMode.title': 'Fokus rejimi',
   'toggle.focusMode.desc': 'Faol yozayotganingizda chetga chiqib, tinch o‘tiradi',
+  'toggle.speechBubbles.title': 'O‘rgimchak pufakchalari',
+  'toggle.speechBubbles.desc': 'Muhim voqealarda o‘rgimchak ustida qisqa xabar va “beep” ovozi chiqadi',
   'toggle.audioMuted.title': 'Tovushlarni o‘chirish',
   'toggle.audioMuted.desc': 'Qadam va to‘r tebranish tovushlarini butunlay o‘chiradi',
   'toggle.autostart.title': 'Windows bilan birga ishga tushirish',
@@ -198,6 +200,16 @@ export const uz = {
   'species.black_widow.name': 'Qora beva',
   'species.black_widow.summary':
     'Yaltiroq qora, qorni ostida qizil qum soat belgisi bor; burchaklarda chigal to‘r to‘qiydi.',
+
+  'bubble.levelUp': 'Voy! {lvl}-darajaga chiqdim!',
+  'bubble.trustUp': 'Endi sizga ko‘proq ishonaman. Biz: {tier}!',
+  'bubble.hungry': 'Qornim ochdi… hasharot bormi?',
+  'bubble.welcome': 'Qaytdingizmi! Sizni kutgandim.',
+  'bubble.yum': 'Mazali!',
+  'bubble.called': 'Keldim, keldim!',
+  'bubble.ride': 'Uraaa, uchyapmiz!',
+  'bubble.scared': 'Voy! Qo‘rqitib yubordingiz!',
+  'bubble.fact': 'Bilasizmi? {fact}',
 
   'hud.laser': 'Lazer o‘yinchoq faol: Esc, o‘ng tugma yoki shu yerni bosing (chiqish)',
   'hud.pet': 'Erkalash rejimi faol: o‘rgimchakni silang yoki tuxum ustiga bosing | Esc: chiqish',

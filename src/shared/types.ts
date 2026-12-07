@@ -114,6 +114,8 @@ export interface AppConfig {
   focusMode: boolean;
   /** UI language (uz default, en, ru); tray menu and app text follow it. */
   language: Lang;
+  /** Spiders "say" short lines in bubbles (with chatter blips). */
+  speechBubbles: boolean;
 }
 
 export interface DesktopWindow {

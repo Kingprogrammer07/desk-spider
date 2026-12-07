@@ -134,6 +134,8 @@ export const ru: Record<MessageKey, string> = {
   'toggle.multiMonitor.desc': 'Использует все подключённые экраны как одну область',
   'toggle.focusMode.title': 'Режим фокуса',
   'toggle.focusMode.desc': 'Пока вы печатаете, пауки отходят в сторону и сидят тихо',
+  'toggle.speechBubbles.title': 'Реплики пауков',
+  'toggle.speechBubbles.desc': 'В особые моменты над пауком появляется короткая фраза с «бип»-звуком',
   'toggle.audioMuted.title': 'Выключить звук',
   'toggle.audioMuted.desc': 'Полностью отключает звуки шагов и паутины',
   'toggle.autostart.title': 'Запускать вместе с Windows',
@@ -198,6 +200,16 @@ export const ru: Record<MessageKey, string> = {
   'species.black_widow.name': 'Чёрная вдова',
   'species.black_widow.summary':
     'Блестяще-чёрная, с красными «песочными часами» снизу; плетёт спутанную паутину в углах.',
+
+  'bubble.levelUp': 'Ого! Я достиг {lvl} уровня!',
+  'bubble.trustUp': 'Теперь я больше вам доверяю. Мы: {tier}!',
+  'bubble.hungry': 'Я проголодался… есть насекомые?',
+  'bubble.welcome': 'Вы вернулись! Я скучал.',
+  'bubble.yum': 'Вкусно!',
+  'bubble.called': 'Иду, иду!',
+  'bubble.ride': 'Ура-а, летим!',
+  'bubble.scared': 'Ой! Вы меня напугали!',
+  'bubble.fact': 'А вы знали? {fact}',
 
   'hud.laser': 'Лазерная игрушка включена: Esc, правый клик или клик здесь — выход',
   'hud.pet': 'Режим ласки: погладьте паука или нажмите на кокон | Esc — выход',

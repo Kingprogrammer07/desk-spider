@@ -517,6 +517,7 @@ type ToggleKey =
   | 'hideOnFullscreen'
   | 'multiMonitor'
   | 'focusMode'
+  | 'speechBubbles'
   | 'audioMuted'
   | 'autostart';
 
@@ -533,6 +534,7 @@ function renderToggles(): void {
     { key: 'hideOnFullscreen' },
     { key: 'multiMonitor' },
     { key: 'focusMode', badge: 'badge.noText' },
+    { key: 'speechBubbles' },
     { key: 'audioMuted' },
     { key: 'autostart' },
   ];

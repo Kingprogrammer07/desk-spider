@@ -134,6 +134,8 @@ export const en: Record<MessageKey, string> = {
   'toggle.multiMonitor.desc': 'Uses all connected screens as one area',
   'toggle.focusMode.title': 'Focus mode',
   'toggle.focusMode.desc': 'While you type, spiders move aside and sit quietly',
+  'toggle.speechBubbles.title': 'Spider speech bubbles',
+  'toggle.speechBubbles.desc': 'Short lines with chatter beeps appear above a spider on special moments',
   'toggle.audioMuted.title': 'Mute sounds',
   'toggle.audioMuted.desc': 'Silences footsteps and web vibrations completely',
   'toggle.autostart.title': 'Start with Windows',
@@ -198,6 +200,16 @@ export const en: Record<MessageKey, string> = {
   'species.black_widow.name': 'Black widow',
   'species.black_widow.summary':
     'Glossy black with a red hourglass underneath; spins tangled cobwebs in corners.',
+
+  'bubble.levelUp': 'Whoa! I reached level {lvl}!',
+  'bubble.trustUp': 'I trust you more now. We are: {tier}!',
+  'bubble.hungry': 'I’m hungry… got any bugs?',
+  'bubble.welcome': 'You’re back! I missed you.',
+  'bubble.yum': 'Yum!',
+  'bubble.called': 'Coming, coming!',
+  'bubble.ride': 'Wheee, we’re flying!',
+  'bubble.scared': 'Eek! You scared me!',
+  'bubble.fact': 'Did you know? {fact}',
 
   'hud.laser': 'Laser toy on: press Esc, right-click or click here to exit',
   'hud.pet': 'Petting mode on: stroke a spider or click an egg sac | Esc: exit',

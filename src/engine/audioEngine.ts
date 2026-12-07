@@ -266,6 +266,42 @@ export class MicroAudioEngine {
     osc.stop(now + dur + 0.01);
   }
 
+  /**
+   * Chatter blips for a speech bubble ("beep beep beep"): one short square-wave tone
+   * per syllable-ish chunk, pitch hopping around a voice note. Original synthesis.
+   * @param syllables how many blips (clamped 2..8)
+   * @param voiceHz the spider's base pitch, so each spider sounds a little different
+   */
+  playChatterBlips(normX = 0.5, syllables = 4, voiceHz = 620): void {
+    const ctx = this.ensureContext();
+    const out = this.getOutputNode();
+    if (!ctx || !out) return;
+
+    const now = ctx.currentTime;
+    const pan = ctx.createStereoPanner();
+    pan.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, normX * 2 - 1)), now);
+    pan.connect(out);
+
+    const count = Math.max(2, Math.min(8, Math.round(syllables)));
+    const steps = [0, 3, -2, 5, 1, -3, 4, 2];
+    for (let i = 0; i < count; i++) {
+      const t0 = now + i * 0.085;
+      const hz = voiceHz * Math.pow(2, steps[i % steps.length] / 12);
+      const osc = ctx.createOscillator();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(hz, t0);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.06, t0 + 0.006);
+      gain.gain.setValueAtTime(0.06, t0 + 0.045);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.06);
+      osc.connect(gain);
+      gain.connect(pan);
+      osc.start(t0);
+      osc.stop(t0 + 0.07);
+    }
+  }
+
   /** Soft melodic jumping-spider purr / chirp when gently petted or stroked. */
   playHappyTrill(normX = 0.5): void {
     const ctx = this.ensureContext();
