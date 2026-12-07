@@ -436,6 +436,7 @@ async function init(): Promise<void> {
     } else if (action === 'weave_web') {
       const first = brains.values().next().value;
       if (first) {
+        // No free supported spot (corner or gap) means nothing to hang silk on: the request is a no-op.
         first.brain.triggerWeaveWeb(world, webs);
       }
     } else if (action === 'trigger_molt') {

@@ -15,7 +15,8 @@ import {
 } from './cursorInteraction';
 import type { Vec3 } from './ikGait';
 import type { SpiderRigLike } from './spiderModel';
-import type { SilkWeb, WebAnchorInput, WebSystem } from './webPhysics';
+import type { SilkWeb, WebSystem } from './webPhysics';
+import { OCCUPIED_RADIUS, findWebSite, type WebSite } from './webSites';
 import type { PeekSpot, WindowLedge, WindowWorld } from './windowWorld';
 
 export type SpiderState =
@@ -75,6 +76,11 @@ interface WeaveTask {
   lastAnchor: Vec3;
 }
 
+/** Orb weavers build mostly at dusk and through the night (local clock). */
+function isWeavingHour(hour: number): boolean {
+  return hour >= 18 || hour < 7;
+}
+
 function normalizeAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
@@ -125,6 +131,10 @@ export class SpiderBrain {
   /** After a dash the spider stays wary: no greeting or hunting near the cursor for a moment. */
   private fleeCooldownSec = 0;
   private fleePlannedFrom: { x: number; y: number } | null = null;
+  /** Web site the spider is walking to before it starts spinning. */
+  private pendingWeaveSite: WebSite | null = null;
+  /** The web this spider built most recently; it rests on it and rebuilds when it is gone. */
+  private ownWebId: number | null = null;
 
   private readonly wrapDuration = 2.4;
   private readonly feedDuration = 4.2;
@@ -156,6 +166,7 @@ export class SpiderBrain {
   transitionTo(next: SpiderState, duration: number): void {
     this.state = next;
     this.stateTimer = duration;
+    this.pendingWeaveSite = null;
     if (next !== 'PEEK_BEHIND') {
       this.activePeek = null;
     }
@@ -212,17 +223,35 @@ export class SpiderBrain {
     this.transitionTo('SPIN_EGG_SAC', 3.2);
   }
 
-  triggerWeaveWeb(world: WindowWorld, webs: WebSystem): void {
-    const anchors: WebAnchorInput[] = webs.getNearbyAnchors(
-      this.pos.x,
-      this.pos.y,
-      world.screenW,
-      world.screenH,
-      world.windows,
-    );
+  /**
+   * Finds the nearest supported spot (screen corner or a gap between surfaces) and walks
+   * there to spin. Returns false when no free spot exists: silk is never strung in open air.
+   */
+  triggerWeaveWeb(world: WindowWorld, webs: WebSystem): boolean {
+    const site = findWebSite(this.pos.x, this.pos.y, world.screenW, world.screenH, world.windows, webs.webs);
+    if (!site) return false;
+    const start = site.anchors[0];
+    if (Math.hypot(start.x - this.pos.x, start.y - this.pos.y) < 40) {
+      return this.startWeaving(site, webs);
+    }
+    this.transitionTo('WANDER', 14.0);
+    this.targetPos = { x: start.x, y: start.y, z: 0 };
+    this.pendingWeaveSite = site;
+    return true;
+  }
+
+  hasIntactOwnWeb(webs: WebSystem): boolean {
+    if (this.ownWebId === null) return false;
+    const web = webs.webs.find((w) => w.id === this.ownWebId);
+    return !!web && web.strands.reduce((n, st) => n + (st.broken ? 0 : 1), 0) >= 6;
+  }
+
+  private startWeaving(site: WebSite, webs: WebSystem): boolean {
+    const anchors = site.anchors;
     const rings = 3;
     const web = webs.beginProgressiveWeb(anchors, rings);
-    if (!web) return;
+    if (!web) return false;
+    this.ownWebId = web.id;
 
     const steps: WeaveTask['steps'] = [];
     const hub = web.nodes[web.hubIndex];
@@ -264,6 +293,7 @@ export class SpiderBrain {
       stepIdx: 0,
       lastAnchor: { x: this.pos.x, y: this.pos.y, z: 2 },
     };
+    return true;
   }
 
   private pickRandomWanderTarget(screenW: number, screenH: number): void {
@@ -500,7 +530,16 @@ export class SpiderBrain {
         this.pos.z += (0 - this.pos.z) * 0.2;
         this.steerToward(this.targetPos.x, this.targetPos.y, desiredSpeed, safeDt);
         const rem = Math.hypot(this.targetPos.x - this.pos.x, this.targetPos.y - this.pos.y);
-        if (rem < 20 || this.stateTimer <= 0) {
+        if (this.pendingWeaveSite && rem < 24) {
+          // Windows may have moved on the way: re-survey, and only spin if the spot still holds silk.
+          const planned = this.pendingWeaveSite;
+          const site = findWebSite(this.pos.x, this.pos.y, world.screenW, world.screenH, world.windows, webs.webs);
+          if (site && Math.hypot(site.hubX - planned.hubX, site.hubY - planned.hubY) < OCCUPIED_RADIUS) {
+            this.startWeaving(site, webs);
+          } else {
+            this.transitionTo('IDLE_BREATHE', 1.2);
+          }
+        } else if (rem < 20 || this.stateTimer <= 0) {
           this.chooseNextActivity(world, webs, cursor, config, eggs);
         }
         break;
@@ -1042,16 +1081,29 @@ export class SpiderBrain {
       }
     }
 
-    // Juvenile and above unlock full autonomous orb-web spinning
-    if (
-      stage !== 'spiderling' &&
-      config.webWeaving &&
-      webs.webs.length < Math.max(1, Math.round(config.webDensity * 4)) &&
-      r >= 0.4 &&
-      r < 0.4 + this.spec.webAffinity * 0.35
-    ) {
-      this.triggerWeaveWeb(world, webs);
-      return;
+    const ownWeb = this.hasIntactOwnWeb(webs) ? webs.webs.find((w) => w.id === this.ownWebId) : undefined;
+    if (ownWeb) {
+      // Sit-and-wait predator: return to the hub of its own web and wait there for prey.
+      const toHub = Math.hypot(ownWeb.centerX - this.pos.x, ownWeb.centerY - this.pos.y);
+      if (toHub > 30 && r < 0.35 * this.spec.webAffinity + 0.1) {
+        this.targetPos = { x: ownWeb.centerX, y: ownWeb.centerY, z: 0 };
+        this.transitionTo('WANDER', 8.0);
+        return;
+      }
+      if (toHub <= 30 && r < 0.55) {
+        this.transitionTo('IDLE_BREATHE', 3.0 + this.rand() * 3.0);
+        return;
+      }
+    }
+
+    // Juvenile and above spin a web only when they have none, mostly at dusk/night and when hungry
+    if (stage !== 'spiderling' && config.webWeaving && !ownWeb && webs.webs.length < Math.max(1, Math.round(config.webDensity * 4))) {
+      const hungerDrive = 1.3 - this.fullness;
+      const timeDrive = isWeavingHour(new Date().getHours()) ? 1.5 : 0.6;
+      const weaveChance = Math.min(0.32, this.spec.webAffinity * 0.35 * hungerDrive * timeDrive);
+      if (r >= 0.4 && r < 0.4 + weaveChance && this.triggerWeaveWeb(world, webs)) {
+        return;
+      }
     }
 
     // Curious spiders watch the cursor from where they are instead of approaching it

@@ -121,7 +121,11 @@ describe('Biological Spider AI State Machine', () => {
     world.sync([], 1707, 960);
     const webs = new WebSystem();
 
-    brain.triggerWeaveWeb(world, webs);
+    expect(brain.triggerWeaveWeb(world, webs)).toBe(true);
+    // Walks to the nearby top-left screen corner first, then spins from an empty scaffold
+    for (let i = 0; i < 200 && brain.state !== 'WEAVE_WEB'; i++) {
+      brain.update(0.03, world, webs, { x: 1000, y: 500, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+    }
     expect(brain.state).toBe('WEAVE_WEB');
     expect(webs.getActiveStrandCount()).toBe(0);
     expect(brain.getDragline()).not.toBeNull();
@@ -130,6 +134,9 @@ describe('Biological Spider AI State Machine', () => {
       brain.update(0.03, world, webs, { x: 1000, y: 500, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
     }
     expect(webs.getActiveStrandCount()).toBeGreaterThan(15);
+    expect(webs.webs[0].centerX).toBeLessThan(200);
+    expect(webs.webs[0].centerY).toBeGreaterThan(760);
+    expect(brain.hasIntactOwnWeb(webs)).toBe(true);
     rig.dispose();
   });
 
@@ -316,6 +323,29 @@ describe('Biological Spider AI State Machine', () => {
     brain.transitionTo('IDLE_BREATHE', 1.0);
     brain.update(0.016, world, webs, { x: 1600, y: 900, vx: 0, vy: 0 }, 0, null, preys, defaultConfig(), 'passive');
     expect(brain.state).not.toBe('HUNT_PREY');
+    rig.dispose();
+  });
+
+  it('never spins in open air: a spider mid-screen walks to a corner before weaving', () => {
+    const spec = getSpeciesSpec('black_widow');
+    const rig = new SpiderRig(spec, { x: 850, y: 480, z: 0 }, 0);
+    const brain = new SpiderBrain(defaultPet(), spec, rig, { x: 850, y: 480, z: 0 }, 5);
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+
+    expect(brain.triggerWeaveWeb(world, webs)).toBe(true);
+    expect(brain.state).toBe('WANDER');
+    expect(webs.webs.length).toBe(0);
+    for (let i = 0; i < 600 && brain.state !== 'WEAVE_WEB'; i++) {
+      brain.update(0.03, world, webs, { x: 850, y: 900, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+    }
+    expect(brain.state).toBe('WEAVE_WEB');
+    const web = webs.webs[0];
+    const nearCorner = [[0, 0], [1707, 0], [0, 960], [1707, 960]].some(
+      ([x, y]) => Math.hypot(web.centerX - x, web.centerY - y) < 260,
+    );
+    expect(nearCorner).toBe(true);
     rig.dispose();
   });
 });

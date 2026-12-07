@@ -537,61 +537,6 @@ export class WebSystem {
     }
     return count;
   }
-
-  /**
-   * Generates consistent +Y-up world anchors near the spider (screen corners, window corners, or local polygon).
-   */
-  getNearbyAnchors(
-    x: number,
-    y: number,
-    screenW: number,
-    screenH: number,
-    windows: WorldWindow[],
-  ): WebAnchorInput[] {
-    const corners: Array<[number, number, number, number]> = [
-      [0, screenH, 1, -1],
-      [screenW, screenH, -1, -1],
-      [0, 0, 1, 1],
-      [screenW, 0, -1, 1],
-    ];
-    for (const [cx, cy, sx, sy] of corners) {
-      if (Math.hypot(x - cx, y - cy) < 320) {
-        return [
-          { x: cx + sx * 12, y: cy + sy * 12 },
-          { x: cx + sx * 220, y: cy + sy * 12 },
-          { x: cx + sx * 190, y: cy + sy * 125 },
-          { x: cx + sx * 115, y: cy + sy * 195 },
-          { x: cx + sx * 12, y: cy + sy * 220 },
-        ];
-      }
-    }
-
-    for (const w of windows) {
-      if (w.w < 200 || w.h < 150) continue;
-      // Top-left corner of window in +Y-up world coords is (w.left, w.top)
-      if (Math.hypot(x - w.left, y - w.top) < 260) {
-        return [
-          { x: w.left, y: w.top, windowId: w.id, winOffsetX: 0, winOffsetY: w.h },
-          { x: w.left + 175, y: w.top, windowId: w.id, winOffsetX: 175, winOffsetY: w.h },
-          { x: w.left + 145, y: w.top - 110, windowId: w.id, winOffsetX: 145, winOffsetY: w.h - 110 },
-          { x: w.left, y: w.top - 175, windowId: w.id, winOffsetX: 0, winOffsetY: w.h - 175 },
-        ];
-      }
-    }
-
-    const r = 130;
-    const cx = Math.max(r + 30, Math.min(screenW - r - 30, x));
-    const cy = Math.max(r + 30, Math.min(screenH - r - 30, y));
-    const anchors: WebAnchorInput[] = [];
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2 + 0.3;
-      anchors.push({
-        x: cx + Math.cos(a) * r,
-        y: cy + Math.sin(a) * r,
-      });
-    }
-    return anchors;
-  }
 }
 
 export class SilkDraglinePool {
