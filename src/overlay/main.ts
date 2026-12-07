@@ -1,0 +1,611 @@
+import './style.css';
+import * as THREE from 'three';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { getSpeciesSpec } from '../shared/species';
+import type {
+  AppConfig,
+  DesktopSnapshot,
+  InsectKind,
+  InteractiveMode,
+  PetProfile,
+} from '../shared/types';
+import { MicroAudioEngine } from '../engine/audioEngine';
+import { InsectSwarm } from '../engine/insects';
+import { EggSacSystem } from '../engine/eggSac3d';
+import { GlbSpiderRig, loadCachedGlb } from '../engine/glbSpiderRig';
+import { SpiderBrain } from '../engine/spiderAI';
+import { createExuviaGhost, type ExuviaGhost } from '../engine/spiderModel';
+import { SilkDraglinePool, WebSystem } from '../engine/webPhysics';
+import { WindowWorld } from '../engine/windowWorld';
+import type { CareActionKind } from '../shared/types';
+
+const rootEl = document.getElementById('overlay-root')!;
+const hudEl = document.createElement('div');
+hudEl.className = 'toy-hud';
+document.body.appendChild(hudEl);
+
+let screenW = Math.max(640, window.innerWidth || 1707);
+let screenH = Math.max(480, window.innerHeight || 960);
+
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(0, screenW, screenH, 0, 1, 1400);
+camera.position.set(0, 0, 700);
+camera.lookAt(0, 0, 0);
+
+const renderer = new THREE.WebGLRenderer({
+  alpha: true,
+  antialias: true,
+  powerPreference: 'high-performance',
+  premultipliedAlpha: true,
+});
+renderer.setClearColor(0x000000, 0);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(screenW, screenH);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+rootEl.appendChild(renderer.domElement);
+
+// Three-point natural lighting + crisp desktop drop shadow
+const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x334155, 1.45);
+scene.add(hemiLight);
+
+const keyLight = new THREE.DirectionalLight(0xfffbeb, 2.25);
+keyLight.position.set(screenW * 0.62, screenH * 0.85, 680);
+keyLight.target.position.set(screenW * 0.5, screenH * 0.5, 0);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.camera.near = 100;
+keyLight.shadow.camera.far = 1100;
+keyLight.shadow.camera.left = -screenW * 0.65;
+keyLight.shadow.camera.right = screenW * 0.65;
+keyLight.shadow.camera.top = screenH * 0.65;
+keyLight.shadow.camera.bottom = -screenH * 0.65;
+keyLight.shadow.bias = -0.0005;
+scene.add(keyLight);
+scene.add(keyLight.target);
+
+const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.6);
+rimLight.position.set(-screenW * 0.2, -screenH * 0.1, 240);
+scene.add(rimLight);
+
+const shadowPlaneGeo = new THREE.PlaneGeometry(1, 1);
+const shadowPlaneMat = new THREE.ShadowMaterial({ opacity: 0.34 });
+const shadowPlane = new THREE.Mesh(shadowPlaneGeo, shadowPlaneMat);
+shadowPlane.receiveShadow = true;
+shadowPlane.renderOrder = -5;
+shadowPlane.position.set(screenW * 0.5, screenH * 0.5, 0);
+shadowPlane.scale.set(screenW, screenH, 1);
+scene.add(shadowPlane);
+
+// Laser dot mesh for interactive LaserToy mode
+const laserGroup = new THREE.Group();
+const laserCore = new THREE.Mesh(
+  new THREE.CircleGeometry(4.5, 20),
+  new THREE.MeshBasicMaterial({ color: 0xff2a4b }),
+);
+const laserHalo = new THREE.Mesh(
+  new THREE.RingGeometry(6, 13, 24),
+  new THREE.MeshBasicMaterial({
+    color: 0xff4d6d,
+    transparent: true,
+    opacity: 0.45,
+    side: THREE.DoubleSide,
+  }),
+);
+laserGroup.add(laserCore, laserHalo);
+laserGroup.position.set(screenW * 0.5, screenH * 0.5, 3);
+laserGroup.visible = false;
+scene.add(laserGroup);
+
+const world = new WindowWorld();
+scene.add(world.occluderGroup);
+
+const webs = new WebSystem(5);
+scene.add(webs.group);
+
+const draglines = new SilkDraglinePool();
+scene.add(draglines.group);
+
+const insects = new InsectSwarm();
+scene.add(insects.root);
+
+const eggSacs = new EggSacSystem();
+scene.add(eggSacs.group);
+
+const audio = new MicroAudioEngine();
+
+const brains = new Map<
+  string,
+  { brain: SpiderBrain; signature: string }
+>();
+const exuvias: ExuviaGhost[] = [];
+
+let config: AppConfig = {
+  pets: [],
+  eggs: [],
+  paused: false,
+  sandboxGrowth: false,
+  windowClimbing: true,
+  windowPeeking: true,
+  webWeaving: true,
+  webDensity: 0.65,
+  insectsEnabled: true,
+  insectSpawnRate: 1.0,
+  vibrationReaction: true,
+  screenFlashReaction: true,
+  hideOnFullscreen: true,
+  multiMonitor: true,
+  audioMuted: false,
+  audioVolume: 0.75,
+  autostart: false,
+  aggression: 0.65,
+};
+
+let interactiveMode: InteractiveMode = 'passive';
+let latestSnap: DesktopSnapshot = {
+  cursorX: screenW * 0.5,
+  cursorY: screenH * 0.5,
+  cursorVx: 0,
+  cursorVy: 0,
+  mouseDown: false,
+  inputImpulse: 0,
+  screenFlash: null,
+  fullscreenActive: false,
+  screenW,
+  screenH,
+  windows: [],
+  timestampMs: 0,
+};
+
+function updateViewport(w: number, h: number): void {
+  if (w < 100 || h < 100) return;
+  if (Math.abs(w - screenW) < 1 && Math.abs(h - screenH) < 1) return;
+  screenW = w;
+  screenH = h;
+  camera.right = screenW;
+  camera.top = screenH;
+  camera.updateProjectionMatrix();
+  renderer.setSize(screenW, screenH);
+  shadowPlane.position.set(screenW * 0.5, screenH * 0.5, 0);
+  shadowPlane.scale.set(screenW, screenH, 1);
+  keyLight.position.set(screenW * 0.62, screenH * 0.85, 680);
+  keyLight.target.position.set(screenW * 0.5, screenH * 0.5, 0);
+  keyLight.shadow.camera.left = -screenW * 0.65;
+  keyLight.shadow.camera.right = screenW * 0.65;
+  keyLight.shadow.camera.top = screenH * 0.65;
+  keyLight.shadow.camera.bottom = -screenH * 0.65;
+  keyLight.shadow.camera.updateProjectionMatrix();
+}
+
+function petSignature(p: PetProfile): string {
+  return `${p.species}:${p.tintHex}`;
+}
+
+function syncPets(pets: PetProfile[]): void {
+  const seen = new Set<string>();
+  for (let idx = 0; idx < pets.length; idx++) {
+    const p = pets[idx];
+    seen.add(p.id);
+    const sig = petSignature(p);
+    const existing = brains.get(p.id);
+    if (existing && existing.signature === sig) {
+      Object.assign(existing.brain.pet, p);
+      existing.brain.rig.setGrowthScale(p.scale);
+      continue;
+    }
+
+    const prevPos = existing
+      ? { ...existing.brain.pos }
+      : {
+          x: screenW * (0.28 + ((idx * 0.23) % 0.5)),
+          y: screenH * (0.35 + ((idx * 0.19) % 0.4)),
+          z: 0,
+        };
+
+    if (existing) {
+      scene.remove(existing.brain.rig.root);
+      existing.brain.rig.dispose();
+    }
+
+    const spec = getSpeciesSpec(p.species);
+    const rig = new GlbSpiderRig(spec, prevPos, idx * 1.1, p.tintHex);
+    const brain = new SpiderBrain(p, spec, rig, prevPos, 100 + idx * 97);
+    scene.add(rig.root);
+    brains.set(p.id, { brain, signature: sig });
+  }
+
+  for (const [id, entry] of brains.entries()) {
+    if (!seen.has(id)) {
+      scene.remove(entry.brain.rig.root);
+      entry.brain.rig.dispose();
+      draglines.updateLine(id, null, null);
+      brains.delete(id);
+    }
+  }
+}
+
+function applyConfig(next: AppConfig): void {
+  config = next;
+  audio.setMuted(next.audioMuted);
+  audio.setVolume(next.audioVolume);
+  syncPets(next.pets);
+  eggSacs.syncFromConfig(next.eggs ?? [], screenW, screenH);
+}
+
+function updateHud(): void {
+  const coreMat = laserCore.material as THREE.MeshBasicMaterial;
+  const haloMat = laserHalo.material as THREE.MeshBasicMaterial;
+  if (interactiveMode === 'laser') {
+    hudEl.textContent = 'Lazer O‘yinchoq faol — Esc, o‘ng tugma yoki shu yerni bosing (chiqish)';
+    hudEl.classList.add('visible');
+    coreMat.color.setHex(0xff2a4b);
+    haloMat.color.setHex(0xff4d6d);
+    laserGroup.visible = true;
+  } else if (interactiveMode === 'pet') {
+    hudEl.textContent = 'Erkalash rejimi faol — o‘rgimchakni silang yoki tuxum ustiga bosing | Esc: chiqish';
+    hudEl.classList.add('visible');
+    coreMat.color.setHex(0xfbbf24);
+    haloMat.color.setHex(0xfde68a);
+    laserGroup.visible = true;
+  } else if (interactiveMode === 'bait') {
+    hudEl.textContent = 'Ozuqa tashlash faol — bosing | Esc yoki o‘ng tugma: chiqish';
+    hudEl.classList.add('visible');
+    laserGroup.visible = false;
+  } else {
+    hudEl.classList.remove('visible');
+    laserGroup.visible = false;
+  }
+}
+
+hudEl.addEventListener('mousedown', (e) => {
+  e.stopPropagation();
+  if (interactiveMode !== 'passive') {
+    void invoke('set_interactive_mode', { mode: 'passive' });
+  }
+});
+
+window.addEventListener('contextmenu', (e) => {
+  if (interactiveMode !== 'passive') {
+    e.preventDefault();
+    void invoke('set_interactive_mode', { mode: 'passive' });
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && interactiveMode !== 'passive') {
+    void invoke('set_interactive_mode', { mode: 'passive' });
+  }
+});
+
+window.addEventListener('mousedown', (e) => {
+  if (interactiveMode === 'bait' && e.button === 0) {
+    const wx = e.clientX;
+    const wy = screenH - e.clientY;
+    const kinds: InsectKind[] = ['fruit_fly', 'mosquito', 'moth', 'firefly'];
+    const kind = kinds[Math.floor(Math.random() * kinds.length)];
+    insects.spawnBug(kind, wx, wy, 12);
+    audio.playSilkPluck(wx / screenW, 0.55);
+  } else if (interactiveMode === 'pet' && e.button === 0) {
+    const wx = e.clientX;
+    const wy = screenH - e.clientY;
+    const eggHit = eggSacs.findEggAt(wx, wy, screenW, screenH, 52);
+    if (eggHit) {
+      if (eggHit.incubation >= 0.999) {
+        void invoke('hatch_egg_sac_cmd', { eggId: eggHit.id, childName: null });
+      } else {
+        void invoke<{ config: AppConfig; readyToHatch: boolean }>('warm_egg_sac_cmd', {
+          eggId: eggHit.id,
+        }).then((res) => {
+          applyConfig(res.config);
+          eggSacs.emitAffectionMotes(wx, wy, '#fde68a', 8);
+          audio.playMorningChime(wx / screenW);
+        });
+      }
+      return;
+    }
+    for (const entry of brains.values()) {
+      const d = Math.hypot(entry.brain.pos.x - wx, entry.brain.pos.y - wy);
+      if (d < 78) {
+        entry.brain.triggerPetStroke({
+          onAffectionMotes: (mx, my, col) => {
+            eggSacs.emitAffectionMotes(mx, my, col, 9);
+            audio.playHappyTrill(mx / screenW);
+          },
+          onCareAction: (pid, action, ax) => {
+            void invoke<{ config: AppConfig; molted: boolean }>('record_care_action', {
+              petId: pid,
+              action,
+              xpGain: 2,
+            }).then((res) => {
+              applyConfig(res.config);
+              if (action === 'greet') audio.playMorningChime(ax / screenW);
+              if (res.molted) brains.get(pid)?.brain.triggerManualMolt();
+            });
+          },
+        });
+      }
+    }
+  }
+});
+
+window.addEventListener('mousemove', (e) => {
+  if (interactiveMode !== 'passive') {
+    latestSnap.cursorX = e.clientX;
+    latestSnap.cursorY = e.clientY;
+  }
+});
+
+window.addEventListener('resize', () => {
+  updateViewport(window.innerWidth, window.innerHeight);
+});
+
+renderer.domElement.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+});
+
+async function init(): Promise<void> {
+  const initialCfg = await invoke<AppConfig>('get_config');
+  applyConfig(initialCfg);
+
+  interactiveMode = await invoke<InteractiveMode>('get_interactive_mode');
+  updateHud();
+
+  await listen<AppConfig>('config-updated', (ev) => {
+    applyConfig(ev.payload);
+  });
+
+  await listen<InteractiveMode>('interactive-mode', (ev) => {
+    interactiveMode = ev.payload;
+    updateHud();
+  });
+
+  await listen<DesktopSnapshot>('desktop-snapshot', (ev) => {
+    latestSnap = ev.payload;
+    if (latestSnap.screenW > 100 && latestSnap.screenH > 100) {
+      updateViewport(latestSnap.screenW, latestSnap.screenH);
+    }
+    world.sync(latestSnap.windows, screenW, screenH);
+    if (config.vibrationReaction && latestSnap.inputImpulse > 0.25) {
+      webs.applyGlobalImpulse(latestSnap.inputImpulse * 0.4);
+    }
+  });
+
+  await listen<[string, string]>('overlay-action', (ev) => {
+    const [action, payload] = ev.payload;
+    if (action === 'spawn_bug') {
+      const allowed: InsectKind[] = ['fruit_fly', 'mosquito', 'moth', 'firefly'];
+      const chosen = allowed.includes(payload as InsectKind)
+        ? (payload as InsectKind)
+        : null;
+      if (chosen) {
+        insects.spawnBug(
+          chosen,
+          screenW * (0.2 + Math.random() * 0.6),
+          screenH * (0.25 + Math.random() * 0.5),
+          14,
+        );
+      } else {
+        insects.spawnRandom(screenW, screenH);
+      }
+      audio.playSilkPluck(0.5, 0.4);
+    } else if (action === 'clear_webs') {
+      webs.clearAll();
+    } else if (action === 'weave_web') {
+      const first = brains.values().next().value;
+      if (first) {
+        first.brain.triggerWeaveWeb(world, webs);
+      }
+    } else if (action === 'trigger_molt') {
+      const target = payload ? brains.get(payload) : brains.values().next().value;
+      if (target) {
+        target.brain.triggerManualMolt();
+      }
+    } else if (action === 'lay_egg') {
+      const target = payload ? brains.get(payload) : brains.values().next().value;
+      if (target) {
+        target.brain.triggerSpinEggSac();
+      }
+    }
+  });
+
+  await listen<PetProfile>('egg-hatched', (ev) => {
+    audio.playHatchChime(0.5);
+    eggSacs.emitAffectionMotes(screenW * 0.5, screenH * 0.5, '#fde047', 16);
+    if (ev.payload?.id) {
+      const entry = brains.get(ev.payload.id);
+      if (entry) {
+        eggSacs.emitAffectionMotes(entry.brain.pos.x, entry.brain.pos.y, '#34d399', 14);
+      }
+    }
+  });
+
+  let prevMs = performance.now();
+  let laserPlayAccumSec = 0;
+  let calmHoverAccumSec = 0;
+
+  const tick = (nowMs: number) => {
+    requestAnimationFrame(tick);
+    const dt = Math.min(0.033, Math.max(0.001, (nowMs - prevMs) / 1000));
+    prevMs = nowMs;
+
+    if (!config.paused && !(config.hideOnFullscreen && latestSnap.fullscreenActive)) {
+      const cursorWorld = {
+        x: latestSnap.cursorX,
+        y: screenH - latestSnap.cursorY,
+        vx: latestSnap.cursorVx,
+        vy: -latestSnap.cursorVy,
+      };
+
+      const flashWorld = latestSnap.screenFlash
+        ? {
+            strength: latestSnap.screenFlash.strength,
+            x: latestSnap.screenFlash.x,
+            y: screenH - latestSnap.screenFlash.y,
+          }
+        : null;
+
+      if (interactiveMode === 'laser' || interactiveMode === 'pet') {
+        laserGroup.position.set(cursorWorld.x, cursorWorld.y, 3);
+        const pulse = 0.85 + Math.sin(nowMs * 0.015) * 0.2;
+        laserHalo.scale.setScalar(pulse);
+      }
+
+      if (interactiveMode === 'laser') {
+        laserPlayAccumSec += dt;
+        if (laserPlayAccumSec >= 4.0) {
+          laserPlayAccumSec = 0;
+          const firstId = brains.keys().next().value;
+          if (firstId) {
+            void invoke<{ config: AppConfig; molted: boolean }>('record_care_action', {
+              petId: firstId,
+              action: 'play' as CareActionKind,
+              xpGain: 2,
+            }).then((res) => {
+              applyConfig(res.config);
+              if (res.molted) brains.get(firstId)?.brain.triggerManualMolt();
+            });
+          }
+        }
+      }
+
+      eggSacs.update(dt);
+      webs.step(dt, world.windows);
+      webs.syncGeometry();
+
+      insects.update(
+        dt,
+        screenW,
+        screenH,
+        webs,
+        config.insectsEnabled,
+        config.insectSpawnRate,
+        (bx, _by) => audio.playSilkPluck(bx / screenW, 0.75),
+        (bx, trapped) => audio.playWingBuzz(bx / screenW, trapped),
+      );
+
+      const activePeekIds = new Set<number>();
+
+      for (const [petId, entry] of brains.entries()) {
+        // Gentle passive cursor stroke detection when moving slowly over a spider
+        if (interactiveMode === 'passive') {
+          const distCursor = Math.hypot(cursorWorld.x - entry.brain.pos.x, cursorWorld.y - entry.brain.pos.y);
+          const cursorSpd = Math.hypot(cursorWorld.vx, cursorWorld.vy);
+          if (distCursor < 42 && cursorSpd > 8 && cursorSpd < 160) {
+            calmHoverAccumSec += dt;
+            if (calmHoverAccumSec > 0.55) {
+              calmHoverAccumSec = 0;
+              entry.brain.triggerPetStroke({
+                onAffectionMotes: (mx, my, col) => {
+                  eggSacs.emitAffectionMotes(mx, my, col, 7);
+                  audio.playHappyTrill(mx / screenW);
+                },
+                onCareAction: (pid, action) => {
+                  void invoke<{ config: AppConfig; molted: boolean }>('record_care_action', {
+                    petId: pid,
+                    action,
+                    xpGain: 1,
+                  }).then((res) => applyConfig(res.config));
+                },
+              });
+            }
+          }
+        }
+
+        entry.brain.update(
+          dt,
+          world,
+          webs,
+          cursorWorld,
+          latestSnap.inputImpulse,
+          flashWorld,
+          insects.bugs,
+          config,
+          interactiveMode,
+          {
+            onStep: (x, _y, spd) => audio.playStep(x / screenW, spd),
+            onSilkPluck: (x, _y, str) => audio.playSilkPluck(x / screenW, str),
+            onFeedBug: (pid, bugId, bx) => {
+              audio.playCrunch(bx / screenW);
+              const bug = insects.bugs.find((b) => b.id === bugId);
+              const xp = bug ? bug.xpValue : 2;
+              void invoke<{ config: AppConfig; molted: boolean }>('record_care_action', {
+                petId: pid,
+                action: 'feed',
+                xpGain: xp,
+              }).then((res) => {
+                applyConfig(res.config);
+                if (res.molted) {
+                  brains.get(pid)?.brain.triggerManualMolt();
+                }
+              });
+            },
+            onMolt: (_pid, pos, heading) => {
+              const ghost = createExuviaGhost(entry.brain.rig, pos, heading);
+              scene.add(ghost.mesh);
+              exuvias.push(ghost);
+              audio.playSilkPluck(pos.x / screenW, 0.9);
+            },
+            onAffectionMotes: (mx, my, col) => {
+              eggSacs.emitAffectionMotes(mx, my, col, 7);
+              audio.playHappyTrill(mx / screenW);
+            },
+            onCareAction: (pid, action, ax) => {
+              void invoke<{ config: AppConfig; molted: boolean }>('record_care_action', {
+                petId: pid,
+                action,
+                xpGain: 1,
+              }).then((res) => {
+                applyConfig(res.config);
+                if (action === 'greet') audio.playMorningChime(ax / screenW);
+                if (res.molted) brains.get(pid)?.brain.triggerManualMolt();
+              });
+            },
+            onSpinEggRequest: (pid, xNorm, yNorm) => {
+              void invoke('lay_egg_sac_cmd', { petId: pid, xNorm, yNorm }).catch(() => {});
+            },
+          },
+          config.eggs ?? [],
+        );
+
+        const peekId = entry.brain.getPeekingWindowId();
+        if (peekId !== null) activePeekIds.add(peekId);
+
+        const drag = entry.brain.getDragline();
+        draglines.updateLine(petId, drag?.from ?? null, drag?.to ?? null);
+      }
+
+      world.syncOccluders(activePeekIds);
+
+      // Fade out shed exoskeletons
+      for (let i = exuvias.length - 1; i >= 0; i--) {
+        const ex = exuvias[i];
+        ex.ageSec += dt;
+        const alpha = Math.max(0, 1 - ex.ageSec / ex.maxAgeSec) * 0.48;
+        ex.mesh.traverse((o) => {
+          if (o instanceof THREE.Mesh && !Array.isArray(o.material)) {
+            o.material.opacity = alpha;
+          }
+        });
+        if (ex.ageSec >= ex.maxAgeSec) {
+          scene.remove(ex.mesh);
+          ex.dispose();
+          exuvias.splice(i, 1);
+        }
+      }
+    }
+
+    renderer.render(scene, camera);
+  };
+
+  // Render frame 0 synchronously before signaling overlay_ready, because hidden
+  // Chromium/WebView2 windows can throttle requestAnimationFrame until shown.
+  renderer.render(scene, camera);
+  await invoke('overlay_ready');
+  for (const kind of ['fruit_fly', 'mosquito', 'moth', 'firefly'] as const) {
+    void loadCachedGlb(`/models/insect_${kind}.glb`);
+  }
+  requestAnimationFrame(tick);
+}
+
+void init();

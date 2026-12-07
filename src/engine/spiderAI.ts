@@ -1,0 +1,1011 @@
+import type {
+  AppConfig,
+  CareActionKind,
+  EggSacRecord,
+  InteractiveMode,
+  PetProfile,
+  ScreenFlash,
+  SpeciesSpec,
+} from '../shared/types';
+import type { Vec3 } from './ikGait';
+import type { SpiderRigLike } from './spiderModel';
+import type { SilkWeb, WebAnchorInput, WebSystem } from './webPhysics';
+import type { PeekSpot, WindowLedge, WindowWorld } from './windowWorld';
+
+export type SpiderState =
+  | 'IDLE_BREATHE'
+  | 'GROOM'
+  | 'WANDER'
+  | 'CLIMB_WINDOW'
+  | 'PEEK_BEHIND'
+  | 'STALK'
+  | 'POUNCE'
+  | 'FREEZE'
+  | 'FLEE'
+  | 'WEAVE_WEB'
+  | 'HUNT_PREY'
+  | 'WRAP_PREY'
+  | 'FEED'
+  | 'MOLT'
+  | 'RAPPEL'
+  | 'COMPANION_PERCH'
+  | 'HAPPY_DANCE'
+  | 'CURL_SLEEP'
+  | 'SPIN_EGG_SAC'
+  | 'GUARD_EGG'
+  | 'MORNING_GREET';
+
+export interface PreyTarget {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  vx?: number;
+  vy?: number;
+  trapped: boolean;
+  consumed: boolean;
+  wrapProgress?: number;
+  feedProgress?: number;
+}
+
+export interface SpiderCallbacks {
+  onStep?: (x: number, y: number, speed: number) => void;
+  onSilkPluck?: (x: number, y: number, strength: number) => void;
+  onFeedBug?: (petId: string, bugId: number, x: number, y: number) => void;
+  onMolt?: (petId: string, pos: Vec3, heading: number) => void;
+  onCareAction?: (petId: string, action: CareActionKind, x: number, y: number) => void;
+  onAffectionMotes?: (x: number, y: number, colorHex: string) => void;
+  onSpinEggRequest?: (petId: string, xNorm: number, yNorm: number) => void;
+}
+
+interface WeaveTask {
+  web: SilkWeb;
+  steps: Array<{
+    x: number;
+    y: number;
+    onReach: () => void;
+  }>;
+  stepIdx: number;
+  lastAnchor: Vec3;
+}
+
+function normalizeAngle(a: number): number {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function lerpAngle(current: number, target: number, factor: number): number {
+  const diff = normalizeAngle(target - current);
+  return normalizeAngle(current + diff * factor);
+}
+
+export class SpiderBrain {
+  readonly pet: PetProfile;
+  readonly spec: SpeciesSpec;
+  readonly rig: SpiderRigLike;
+
+  state: SpiderState = 'WANDER';
+  pos: Vec3;
+  vel: Vec3 = { x: 0, y: 0, z: 0 };
+  heading = 0;
+  pitch = 0;
+  roll = 0;
+  headTilt = 0;
+  fullness = 0.25;
+
+  private stateTimer = 0;
+  private targetPos: Vec3 = { x: 400, y: 400, z: 0 };
+  private activeLedge: WindowLedge | null = null;
+  private lastWindowSnapshot: { id: number; x: number; y: number } | null = null;
+  private activePeek: PeekSpot | null = null;
+  private targetPreyId: number | null = null;
+  private pounceStart: Vec3 = { x: 0, y: 0, z: 0 };
+  private pounceEnd: Vec3 = { x: 0, y: 0, z: 0 };
+  private pounceProgress = 0;
+  private rappelAnchor: Vec3 | null = null;
+  private rappelSwingPhase = 0;
+  private moltTriggered = false;
+  private weaveTask: WeaveTask | null = null;
+  private bodyVerticalOffset = 0;
+  private bodyVerticalVel = 0;
+  private timeSec = 0;
+  private rngState: number;
+  private petCooldownSec = 0;
+  private activeEggId: string | null = null;
+  private eggSpinRequested = false;
+
+  private readonly wrapDuration = 2.4;
+  private readonly feedDuration = 4.2;
+
+  constructor(
+    pet: PetProfile,
+    spec: SpeciesSpec,
+    rig: SpiderRigLike,
+    initialPos: Vec3,
+    seed = 1337,
+  ) {
+    this.pet = pet;
+    this.spec = spec;
+    this.rig = rig;
+    this.pos = { ...initialPos };
+    this.targetPos = { ...initialPos };
+    this.rngState = seed >>> 0 || 42;
+    this.rig.setGrowthScale(pet.scale);
+    this.rig.scheduler.resetAllFeet(this.pos, this.heading);
+    this.transitionTo('WANDER', 2.2);
+    this.pickRandomWanderTarget(1600, 900);
+  }
+
+  private rand(): number {
+    this.rngState = (this.rngState * 1664525 + 1013904223) >>> 0;
+    return this.rngState / 0xffffffff;
+  }
+
+  transitionTo(next: SpiderState, duration: number): void {
+    this.state = next;
+    this.stateTimer = duration;
+    if (next !== 'PEEK_BEHIND') {
+      this.activePeek = null;
+    }
+    if (next !== 'CLIMB_WINDOW') {
+      this.activeLedge = null;
+      this.lastWindowSnapshot = null;
+    }
+    if (next !== 'RAPPEL' && next !== 'POUNCE') {
+      this.rappelAnchor = null;
+    }
+    if (next !== 'WEAVE_WEB') {
+      this.weaveTask = null;
+    }
+    if (next === 'MOLT') {
+      this.moltTriggered = false;
+    }
+  }
+
+  getPeekingWindowId(): number | null {
+    return this.state === 'PEEK_BEHIND' && this.activePeek
+      ? this.activePeek.windowId
+      : null;
+  }
+
+  getDragline(): { from: Vec3; to: Vec3 } | null {
+    if (this.state === 'WEAVE_WEB' && this.weaveTask) {
+      return {
+        from: this.weaveTask.lastAnchor,
+        to: { x: this.pos.x, y: this.pos.y, z: this.pos.z + 5 },
+      };
+    }
+    if (this.rappelAnchor && (this.state === 'RAPPEL' || this.state === 'POUNCE')) {
+      return { from: this.rappelAnchor, to: { ...this.pos, z: this.pos.z + 5 } };
+    }
+    return null;
+  }
+
+  triggerManualMolt(): void {
+    this.transitionTo('MOLT', 3.4);
+  }
+
+  /** Triggered when the user strokes the spider gently in Pet mode or calm hover. */
+  triggerPetStroke(callbacks: SpiderCallbacks = {}): void {
+    if (this.petCooldownSec > 0) return;
+    this.petCooldownSec = 1.6;
+    this.transitionTo('HAPPY_DANCE', 2.4);
+    callbacks.onAffectionMotes?.(this.pos.x, this.pos.y, '#fbbf24');
+    callbacks.onCareAction?.(this.pet.id, 'pet', this.pos.x, this.pos.y);
+  }
+
+  /** Triggered when an Adult spider starts spinning an Egg Sac at current or safe spot. */
+  triggerSpinEggSac(): void {
+    this.eggSpinRequested = false;
+    this.transitionTo('SPIN_EGG_SAC', 3.2);
+  }
+
+  triggerWeaveWeb(world: WindowWorld, webs: WebSystem): void {
+    const anchors: WebAnchorInput[] = webs.getNearbyAnchors(
+      this.pos.x,
+      this.pos.y,
+      world.screenW,
+      world.screenH,
+      world.windows,
+    );
+    const rings = 3;
+    const web = webs.beginProgressiveWeb(anchors, rings);
+    if (!web) return;
+
+    const steps: WeaveTask['steps'] = [];
+    const hub = web.nodes[web.hubIndex];
+
+    // Phase 1: Walk to each outer anchor and lay radial spokes back & forth through hub
+    for (let s = 0; s < anchors.length; s++) {
+      const outer = web.nodes[web.ringNodesBySpoke[s][web.ringNodesBySpoke[s].length - 1]];
+      steps.push({
+        x: outer.x,
+        y: outer.y,
+        onReach: () => webs.layRadialSpoke(web, s),
+      });
+    }
+
+    // Walk to hub to start spiral
+    steps.push({
+      x: hub.x,
+      y: hub.y,
+      onReach: () => {},
+    });
+
+    // Phase 2: Spin capture rings outward from inner ring to outer ring
+    for (let r = 0; r < rings; r++) {
+      for (let s = 0; s < anchors.length; s++) {
+        const nextS = (s + 1) % anchors.length;
+        const n = web.nodes[web.ringNodesBySpoke[nextS][r]];
+        steps.push({
+          x: n.x,
+          y: n.y,
+          onReach: () => webs.laySpiralSegment(web, r, s),
+        });
+      }
+    }
+
+    this.transitionTo('WEAVE_WEB', 16.0);
+    this.weaveTask = {
+      web,
+      steps,
+      stepIdx: 0,
+      lastAnchor: { x: this.pos.x, y: this.pos.y, z: 2 },
+    };
+  }
+
+  private pickRandomWanderTarget(screenW: number, screenH: number): void {
+    const pad = 64;
+    this.targetPos = {
+      x: pad + this.rand() * Math.max(100, screenW - pad * 2),
+      y: pad + this.rand() * Math.max(100, screenH - pad * 2),
+      z: 0,
+    };
+  }
+
+  update(
+    dt: number,
+    world: WindowWorld,
+    webs: WebSystem,
+    cursor: { x: number; y: number; vx: number; vy: number },
+    inputImpulse: number,
+    screenFlash: ScreenFlash | null,
+    preys: PreyTarget[],
+    config: AppConfig,
+    mode: InteractiveMode,
+    callbacks: SpiderCallbacks = {},
+    eggs: EggSacRecord[] = [],
+  ): void {
+    const safeDt = Math.min(0.033, Math.max(0.001, dt));
+    this.timeSec += safeDt;
+    this.fullness = Math.max(0.05, this.fullness - safeDt * 0.012);
+    this.stateTimer -= safeDt;
+    if (this.petCooldownSec > 0) this.petCooldownSec = Math.max(0, this.petCooldownSec - safeDt);
+
+    // Spring-damper vertical body suspension for natural landing/step bounce
+    const springForce = -110 * this.bodyVerticalOffset - 14 * this.bodyVerticalVel;
+    this.bodyVerticalVel += springForce * safeDt;
+    this.bodyVerticalOffset = Math.max(-5, Math.min(5, this.bodyVerticalOffset + this.bodyVerticalVel * safeDt));
+
+    const cursorSpeed = Math.hypot(cursor.vx, cursor.vy);
+    const distToCursor = Math.hypot(cursor.x - this.pos.x, cursor.y - this.pos.y);
+
+    if (this.state === 'CLIMB_WINDOW' && this.activeLedge) {
+      const w = world.getWindowById(this.activeLedge.windowId);
+      if (!w) {
+        this.rappelAnchor = { x: this.pos.x, y: Math.min(world.screenH - 20, this.pos.y + 80), z: 2 };
+        this.rappelSwingPhase = 0;
+        this.transitionTo('RAPPEL', 2.2);
+      } else if (this.lastWindowSnapshot) {
+        const dx = w.left - this.lastWindowSnapshot.x;
+        const dy = w.top - this.lastWindowSnapshot.y;
+        if (Math.hypot(dx, dy) > 45) {
+          this.rappelAnchor = { x: this.pos.x, y: this.pos.y + 60, z: 2 };
+          this.rappelSwingPhase = 0;
+          this.transitionTo('RAPPEL', 2.0);
+        } else {
+          this.pos.x += dx;
+          this.pos.y += dy;
+          this.targetPos.x += dx;
+          this.targetPos.y += dy;
+          this.lastWindowSnapshot = { id: w.id, x: w.left, y: w.top };
+        }
+      }
+    }
+
+    if (
+      this.state !== 'FREEZE' &&
+      this.state !== 'POUNCE' &&
+      this.state !== 'MOLT' &&
+      this.state !== 'RAPPEL' &&
+      this.state !== 'WRAP_PREY' &&
+      this.state !== 'FEED' &&
+      this.state !== 'HAPPY_DANCE' &&
+      this.state !== 'MORNING_GREET' &&
+      this.state !== 'SPIN_EGG_SAC'
+    ) {
+      const trust = this.pet.trust ?? 28;
+      // Bonded spiders grow braver around the user's cursor; young/low-trust spiderlings startle easier
+      const startleSpeedThresh = trust < 25 ? 950 : trust >= 55 ? 1950 : 1350;
+      const startleDistThresh = trust < 25 ? 125 : 95;
+      const startledByCursor =
+        mode === 'passive' && distToCursor < startleDistThresh && cursorSpeed > startleSpeedThresh;
+      const startledByImpulse =
+        this.state !== 'WEAVE_WEB' &&
+        config.vibrationReaction &&
+        inputImpulse > 0.68 &&
+        trust < 70 &&
+        this.rand() < 0.25;
+      const startledByFlash =
+        this.state !== 'WEAVE_WEB' &&
+        config.screenFlashReaction &&
+        screenFlash !== null &&
+        screenFlash.strength > 0.35 &&
+        trust < 75;
+
+      if (startledByCursor || startledByImpulse || startledByFlash) {
+        if (startledByCursor && this.rand() < 0.55) {
+          const awayAngle = Math.atan2(this.pos.y - cursor.y, this.pos.x - cursor.x);
+          this.targetPos = {
+            x: Math.max(40, Math.min(world.screenW - 40, this.pos.x + Math.cos(awayAngle) * 260)),
+            y: Math.max(40, Math.min(world.screenH - 40, this.pos.y + Math.sin(awayAngle) * 260)),
+            z: 0,
+          };
+          this.transitionTo('FLEE', 1.3);
+        } else {
+          if (screenFlash) {
+            this.heading = lerpAngle(
+              this.heading,
+              Math.atan2(screenFlash.y - this.pos.y, screenFlash.x - this.pos.x),
+              0.5,
+            );
+          }
+          this.transitionTo('FREEZE', 0.85 + this.rand() * 0.7);
+        }
+      }
+    }
+
+    // Daily Morning Greet when cursor first moves near a trusting spider today
+    if (
+      mode === 'passive' &&
+      !this.pet.daily?.greetedToday &&
+      (this.pet.trust ?? 0) >= 24 &&
+      distToCursor < 480 &&
+      cursorSpeed > 25 &&
+      (this.state === 'WANDER' || this.state === 'IDLE_BREATHE')
+    ) {
+      this.transitionTo('MORNING_GREET', 2.8);
+    }
+
+    if (
+      (mode === 'laser' || mode === 'bait' || mode === 'pet') &&
+      this.state !== 'POUNCE' &&
+      this.state !== 'MOLT' &&
+      this.state !== 'RAPPEL' &&
+      this.state !== 'WRAP_PREY' &&
+      this.state !== 'FEED' &&
+      this.state !== 'HAPPY_DANCE'
+    ) {
+      this.targetPos = { x: cursor.x, y: cursor.y, z: 0 };
+      if (mode === 'pet') {
+        if (distToCursor < 42) {
+          this.triggerPetStroke(callbacks);
+        } else {
+          this.state = 'COMPANION_PERCH';
+          this.stateTimer = 0.6;
+        }
+      } else if (distToCursor < this.spec.pounceRange * 0.75 && distToCursor > 36 && mode === 'laser') {
+        this.startPounce(cursor.x, cursor.y, callbacks);
+      } else {
+        this.state = 'STALK';
+        this.stateTimer = 0.5;
+      }
+    }
+
+    if (
+      mode === 'passive' &&
+      (this.state === 'WANDER' || this.state === 'IDLE_BREATHE' || this.state === 'CLIMB_WINDOW')
+    ) {
+      let bestPrey: PreyTarget | null = null;
+      let bestScore = Infinity;
+      for (const p of preys) {
+        if (p.consumed || (p.wrapProgress ?? 0) > 0) continue;
+        const d = Math.hypot(p.x - this.pos.x, p.y - this.pos.y);
+        const score = p.trapped ? d * 0.35 : d;
+        if (d < 520 && score < bestScore) {
+          bestScore = score;
+          bestPrey = p;
+        }
+      }
+      if (bestPrey && (bestPrey.trapped || this.rand() < 0.25 * (0.4 + config.aggression))) {
+        this.targetPreyId = bestPrey.id;
+        this.transitionTo('HUNT_PREY', 6.5);
+      }
+    }
+
+    let airborne = false;
+    let crouching = false;
+    let grooming = false;
+    let webSpinning = false;
+    let happyDance = false;
+    let sleeping = false;
+
+    switch (this.state) {
+      case 'IDLE_BREATHE': {
+        this.vel.x = 0;
+        this.vel.y = 0;
+        this.pos.z += (0 - this.pos.z) * 0.15;
+        this.pitch *= 0.85;
+        this.roll *= 0.85;
+        if (distToCursor < 320) {
+          const lookAngle = Math.atan2(cursor.y - this.pos.y, cursor.x - this.pos.x);
+          this.heading = lerpAngle(this.heading, lookAngle, safeDt * 2.5);
+          this.headTilt = Math.sin(this.timeSec * 2.2) * (this.spec.id === 'jumping' ? 0.16 : 0.05);
+        } else {
+          this.headTilt *= 0.9;
+        }
+        if (this.stateTimer <= 0) {
+          this.chooseNextActivity(world, webs, cursor, config, eggs);
+        }
+        break;
+      }
+
+      case 'GROOM': {
+        grooming = true;
+        this.vel.x = 0;
+        this.vel.y = 0;
+        if (this.stateTimer <= 0) {
+          this.transitionTo('WANDER', 3.5);
+          this.pickRandomWanderTarget(world.screenW, world.screenH);
+        }
+        break;
+      }
+
+      case 'FREEZE': {
+        crouching = true;
+        this.vel.x = 0;
+        this.vel.y = 0;
+        if (this.stateTimer <= 0) {
+          this.chooseNextActivity(world, webs, cursor, config, eggs);
+        }
+        break;
+      }
+
+      case 'WANDER':
+      case 'FLEE': {
+        const desiredSpeed =
+          this.state === 'FLEE'
+            ? this.spec.runSpeed * 1.15
+            : this.spec.walkSpeed * this.pet.scale;
+        this.pos.z += (0 - this.pos.z) * 0.2;
+        this.steerToward(this.targetPos.x, this.targetPos.y, desiredSpeed, safeDt);
+        const rem = Math.hypot(this.targetPos.x - this.pos.x, this.targetPos.y - this.pos.y);
+        if (rem < 20 || this.stateTimer <= 0) {
+          this.chooseNextActivity(world, webs, cursor, config, eggs);
+        }
+        break;
+      }
+
+      case 'CLIMB_WINDOW': {
+        if (!this.activeLedge) {
+          this.transitionTo('WANDER', 2.5);
+          break;
+        }
+        this.pos.z += (2.5 - this.pos.z) * 0.15;
+        this.steerToward(this.targetPos.x, this.targetPos.y, this.spec.walkSpeed * 0.9, safeDt);
+        const rem = Math.hypot(this.targetPos.x - this.pos.x, this.targetPos.y - this.pos.y);
+        if (rem < 16) {
+          const useEnd1 =
+            Math.hypot(this.activeLedge.x1 - this.pos.x, this.activeLedge.y1 - this.pos.y) > 40;
+          this.targetPos = useEnd1
+            ? { x: this.activeLedge.x1, y: this.activeLedge.y1, z: 2.5 }
+            : { x: this.activeLedge.x2, y: this.activeLedge.y2, z: 2.5 };
+        }
+        if (this.stateTimer <= 0) {
+          this.transitionTo('WANDER', 2.8);
+          this.pickRandomWanderTarget(world.screenW, world.screenH);
+        }
+        break;
+      }
+
+      case 'PEEK_BEHIND': {
+        if (!this.activePeek) {
+          this.transitionTo('WANDER', 2.5);
+          break;
+        }
+        const phase = this.stateTimer;
+        if (phase > 2.2) {
+          this.pos.z += (-14 - this.pos.z) * 0.18;
+          this.steerToward(this.activePeek.hideX, this.activePeek.hideY, this.spec.walkSpeed, safeDt);
+        } else if (phase > 0.6) {
+          this.pos.z += (-12 - this.pos.z) * 0.12;
+          const peekX = (this.activePeek.hideX + this.activePeek.edgeX) * 0.5;
+          const peekY = (this.activePeek.hideY + this.activePeek.edgeY) * 0.5;
+          this.steerToward(peekX, peekY, this.spec.walkSpeed * 0.5, safeDt);
+          this.heading = lerpAngle(this.heading, this.activePeek.peekHeading, safeDt * 4);
+        } else {
+          this.pos.z += (0 - this.pos.z) * 0.2;
+          this.steerToward(this.activePeek.edgeX, this.activePeek.edgeY, this.spec.walkSpeed, safeDt);
+        }
+        if (this.stateTimer <= 0) {
+          this.pos.z = 0;
+          this.transitionTo('IDLE_BREATHE', 1.4);
+        }
+        break;
+      }
+
+      case 'STALK': {
+        crouching = true;
+        const creepDist = Math.hypot(this.targetPos.x - this.pos.x, this.targetPos.y - this.pos.y);
+        const desiredSpeed = mode === 'laser' ? this.spec.runSpeed : this.spec.walkSpeed * 0.68;
+        this.pos.z += (-1.5 - this.pos.z) * 0.2;
+        this.steerToward(this.targetPos.x, this.targetPos.y, desiredSpeed, safeDt);
+
+        if (
+          mode === 'passive' &&
+          creepDist < this.spec.pounceRange * 0.7 &&
+          this.spec.pouncePower > 0.6 &&
+          cursorSpeed < 160
+        ) {
+          this.startPounce(cursor.x, cursor.y, callbacks);
+        } else if (creepDist < 28 || this.stateTimer <= 0) {
+          this.transitionTo('IDLE_BREATHE', 1.6);
+        }
+        break;
+      }
+
+      case 'POUNCE': {
+        airborne = true;
+        this.pounceProgress = Math.min(1, this.pounceProgress + safeDt * 3.2);
+        const t = this.pounceProgress;
+        this.pos.x = this.pounceStart.x + (this.pounceEnd.x - this.pounceStart.x) * t;
+        this.pos.y = this.pounceStart.y + (this.pounceEnd.y - this.pounceStart.y) * t;
+        this.pos.z = Math.sin(t * Math.PI) * 34 * this.spec.pouncePower * this.pet.scale;
+        this.pitch = -Math.cos(t * Math.PI) * 0.34;
+        this.vel.x = (this.pounceEnd.x - this.pounceStart.x) * 3.2;
+        this.vel.y = (this.pounceEnd.y - this.pounceStart.y) * 3.2;
+
+        if (this.pounceProgress >= 1) {
+          this.pos.z = 0;
+          this.pitch = 0;
+          this.vel.x = 0;
+          this.vel.y = 0;
+          this.bodyVerticalVel = -42; // cushioned landing compression
+          this.rig.scheduler.resetAllFeet(this.pos, this.heading);
+
+          const prey =
+            this.targetPreyId !== null
+              ? preys.find((p) => p.id === this.targetPreyId && !p.consumed)
+              : null;
+          if (prey && Math.hypot(prey.x - this.pos.x, prey.y - this.pos.y) < 44) {
+            prey.trapped = true;
+            prey.wrapProgress = 0.05;
+            this.transitionTo('WRAP_PREY', this.wrapDuration);
+          } else {
+            this.transitionTo('IDLE_BREATHE', 1.1);
+          }
+        }
+        break;
+      }
+
+      case 'WEAVE_WEB': {
+        webSpinning = true;
+        if (!this.weaveTask || this.weaveTask.stepIdx >= this.weaveTask.steps.length || this.stateTimer <= 0) {
+          this.transitionTo('IDLE_BREATHE', 1.4);
+          break;
+        }
+
+        const step = this.weaveTask.steps[this.weaveTask.stepIdx];
+        const weaveSpeed = Math.max(150, this.spec.runSpeed * 0.92) * this.pet.scale;
+        this.steerToward(step.x, step.y, weaveSpeed, safeDt);
+        const rem = Math.hypot(step.x - this.pos.x, step.y - this.pos.y);
+        if (rem < 16) {
+          step.onReach();
+          callbacks.onSilkPluck?.(step.x, step.y, 0.45);
+          this.weaveTask.lastAnchor = { x: step.x, y: step.y, z: 2 };
+          this.weaveTask.stepIdx++;
+        }
+        break;
+      }
+
+      case 'HUNT_PREY': {
+        const prey = preys.find((p) => p.id === this.targetPreyId && !p.consumed);
+        if (!prey) {
+          this.transitionTo('WANDER', 2.0);
+          break;
+        }
+
+        const leadX = prey.x + (prey.vx ?? 0) * 0.14;
+        const leadY = prey.y + (prey.vy ?? 0) * 0.14;
+        const huntSpeed = Math.max(245, this.spec.runSpeed * 1.28) * this.pet.scale;
+        this.steerToward(leadX, leadY, huntSpeed, safeDt);
+
+        const d = Math.hypot(prey.x - this.pos.x, prey.y - this.pos.y);
+        if (d < 34) {
+          prey.trapped = true;
+          prey.wrapProgress = 0.05;
+          this.transitionTo('WRAP_PREY', this.wrapDuration);
+        } else if (d < 96 && this.spec.pouncePower > 0.5) {
+          this.startPounce(leadX, leadY, callbacks);
+        } else if (this.stateTimer <= 0) {
+          this.transitionTo('WANDER', 2.0);
+        }
+        break;
+      }
+
+      case 'WRAP_PREY': {
+        webSpinning = true;
+        const prey = preys.find((p) => p.id === this.targetPreyId && !p.consumed);
+        if (!prey) {
+          this.transitionTo('IDLE_BREATHE', 1.0);
+          break;
+        }
+        const orbitAng = this.timeSec * 8.5;
+        this.pos.x = prey.x + Math.cos(orbitAng) * 11;
+        this.pos.y = prey.y + Math.sin(orbitAng) * 11;
+        this.heading = orbitAng + Math.PI * 0.5;
+        this.vel.x = -Math.sin(orbitAng) * 90;
+        this.vel.y = Math.cos(orbitAng) * 90;
+
+        const prog = Math.min(1, 1 - this.stateTimer / this.wrapDuration);
+        prey.wrapProgress = prog;
+        if (this.stateTimer <= 0) {
+          prey.wrapProgress = 1;
+          prey.feedProgress = 0.02;
+          this.transitionTo('FEED', this.feedDuration);
+        }
+        break;
+      }
+
+      case 'FEED': {
+        crouching = true;
+        grooming = true;
+        this.vel.x = 0;
+        this.vel.y = 0;
+        const prey = preys.find((p) => p.id === this.targetPreyId && !p.consumed);
+        if (prey) {
+          this.heading = lerpAngle(
+            this.heading,
+            Math.atan2(prey.y - this.pos.y, prey.x - this.pos.x),
+            safeDt * 8,
+          );
+          prey.feedProgress = Math.min(1, 1 - this.stateTimer / this.feedDuration);
+          if (this.stateTimer <= 0) {
+            prey.consumed = true;
+            this.fullness = Math.min(1, this.fullness + 0.45);
+            callbacks.onFeedBug?.(this.pet.id, prey.id, this.pos.x, this.pos.y);
+            this.targetPreyId = null;
+          }
+        }
+        if (this.stateTimer <= 0) {
+          this.transitionTo('GROOM', 1.8);
+        }
+        break;
+      }
+
+      case 'MOLT': {
+        this.vel.x = 0;
+        this.vel.y = 0;
+        if (this.stateTimer > 1.3) {
+          this.roll = Math.sin(this.timeSec * 36) * 0.14;
+        } else {
+          this.roll = 0;
+          if (!this.moltTriggered) {
+            this.moltTriggered = true;
+            callbacks.onMolt?.(this.pet.id, { ...this.pos }, this.heading);
+            this.rig.setGrowthScale(this.pet.scale);
+          }
+          this.steerToward(
+            this.pos.x + Math.cos(this.heading) * 40,
+            this.pos.y + Math.sin(this.heading) * 40,
+            this.spec.walkSpeed * 0.65,
+            safeDt,
+          );
+        }
+        if (this.stateTimer <= 0) {
+          this.transitionTo('IDLE_BREATHE', 1.6);
+        }
+        break;
+      }
+
+      case 'RAPPEL': {
+        airborne = true;
+        this.rappelSwingPhase += safeDt * 4.5;
+        const swayX = Math.sin(this.rappelSwingPhase) * 18;
+        this.vel.x = Math.cos(this.rappelSwingPhase) * 36;
+        this.vel.y = -58;
+        if (this.rappelAnchor) {
+          this.pos.x = this.rappelAnchor.x + swayX;
+        }
+        this.pos.y = Math.max(40, this.pos.y + this.vel.y * safeDt);
+        this.pos.z = Math.max(0, 12 * Math.sin(this.stateTimer * 2));
+        this.pitch = 0.25;
+        this.roll = Math.sin(this.rappelSwingPhase) * 0.16;
+        if (this.stateTimer <= 0 || this.pos.y <= 50) {
+          this.pos.z = 0;
+          this.pitch = 0;
+          this.roll = 0;
+          this.bodyVerticalVel = -36;
+          this.rig.scheduler.resetAllFeet(this.pos, this.heading);
+          this.transitionTo('WANDER', 2.5);
+          this.pickRandomWanderTarget(world.screenW, world.screenH);
+        }
+        break;
+      }
+
+      case 'HAPPY_DANCE': {
+        happyDance = true;
+        this.vel.x = 0;
+        this.vel.y = 0;
+        this.pos.z += (0 - this.pos.z) * 0.2;
+        const lookA = Math.atan2(cursor.y - this.pos.y, cursor.x - this.pos.x);
+        this.heading = lerpAngle(this.heading, lookA, safeDt * 6);
+        this.headTilt = 0.18;
+        if (this.stateTimer <= 0) {
+          this.headTilt = 0;
+          this.transitionTo('IDLE_BREATHE', 1.6);
+        }
+        break;
+      }
+
+      case 'MORNING_GREET': {
+        if (distToCursor > 95) {
+          this.steerToward(cursor.x, cursor.y, this.spec.walkSpeed * 1.15, safeDt);
+        } else {
+          happyDance = true;
+          this.vel.x = 0;
+          this.vel.y = 0;
+          const lookA = Math.atan2(cursor.y - this.pos.y, cursor.x - this.pos.x);
+          this.heading = lerpAngle(this.heading, lookA, safeDt * 8);
+          if (!this.pet.daily?.greetedToday) {
+            if (this.pet.daily) this.pet.daily.greetedToday = true;
+            callbacks.onAffectionMotes?.(this.pos.x, this.pos.y, '#fcd34d');
+            callbacks.onCareAction?.(this.pet.id, 'greet', this.pos.x, this.pos.y);
+          }
+        }
+        if (this.stateTimer <= 0) {
+          this.transitionTo('IDLE_BREATHE', 1.8);
+        }
+        break;
+      }
+
+      case 'COMPANION_PERCH': {
+        const offsetX = this.pos.x < cursor.x ? -82 : 82;
+        const offsetY = this.pos.y < cursor.y ? -52 : 52;
+        const goalX = mode === 'pet' ? cursor.x : Math.max(48, Math.min(world.screenW - 48, cursor.x + offsetX));
+        const goalY = mode === 'pet' ? cursor.y : Math.max(48, Math.min(world.screenH - 48, cursor.y + offsetY));
+        const rem = Math.hypot(goalX - this.pos.x, goalY - this.pos.y);
+        if (rem > 24) {
+          this.steerToward(goalX, goalY, this.spec.walkSpeed * this.pet.scale * 0.95, safeDt);
+        } else {
+          this.vel.x = 0;
+          this.vel.y = 0;
+          const lookA = Math.atan2(cursor.y - this.pos.y, cursor.x - this.pos.x);
+          this.heading = lerpAngle(this.heading, lookA, safeDt * 5);
+          this.headTilt = Math.sin(this.timeSec * 1.8) * 0.14;
+        }
+        if (this.stateTimer <= 0 && mode !== 'pet') {
+          this.headTilt = 0;
+          this.chooseNextActivity(world, webs, cursor, config, eggs);
+        }
+        break;
+      }
+
+      case 'CURL_SLEEP': {
+        sleeping = true;
+        this.vel.x = 0;
+        this.vel.y = 0;
+        this.pos.z += (0 - this.pos.z) * 0.2;
+        if (this.stateTimer <= 0 || (this.pet.hunger ?? 70) >= 60) {
+          this.chooseNextActivity(world, webs, cursor, config, eggs);
+        }
+        break;
+      }
+
+      case 'SPIN_EGG_SAC': {
+        webSpinning = true;
+        this.vel.x = Math.cos(this.timeSec * 6.0) * 35;
+        this.vel.y = Math.sin(this.timeSec * 6.0) * 35;
+        this.pos.x += this.vel.x * safeDt;
+        this.pos.y += this.vel.y * safeDt;
+        this.heading = this.timeSec * 6.0;
+        if (this.stateTimer <= 0.4 && !this.eggSpinRequested) {
+          this.eggSpinRequested = true;
+          const xNorm = Math.max(0.12, Math.min(0.88, this.pos.x / Math.max(100, world.screenW)));
+          const yNorm = Math.max(0.12, Math.min(0.88, this.pos.y / Math.max(100, world.screenH)));
+          callbacks.onSpinEggRequest?.(this.pet.id, xNorm, yNorm);
+          callbacks.onSilkPluck?.(this.pos.x, this.pos.y, 0.85);
+        }
+        if (this.stateTimer <= 0) {
+          this.transitionTo('GUARD_EGG', 5.0);
+        }
+        break;
+      }
+
+      case 'GUARD_EGG': {
+        const myEgg =
+          eggs.find((e) =>
+            this.activeEggId ? e.id === this.activeEggId : e.motherPetId === this.pet.id,
+          ) ?? eggs[0];
+        if (!myEgg) {
+          this.transitionTo('IDLE_BREATHE', 1.4);
+          break;
+        }
+        const ex = myEgg.xNorm * world.screenW;
+        const ey = myEgg.yNorm * world.screenH;
+        const orbitA = this.timeSec * 0.6;
+        const gx = ex + Math.cos(orbitA) * 42;
+        const gy = ey + Math.sin(orbitA) * 42;
+        const d = Math.hypot(gx - this.pos.x, gy - this.pos.y);
+        if (d > 14) {
+          this.steerToward(gx, gy, this.spec.walkSpeed * 0.72, safeDt);
+        } else {
+          this.vel.x = 0;
+          this.vel.y = 0;
+          this.heading = lerpAngle(this.heading, Math.atan2(ey - this.pos.y, ex - this.pos.x), safeDt * 4);
+        }
+        if (this.stateTimer <= 0) {
+          this.chooseNextActivity(world, webs, cursor, config, eggs);
+        }
+        break;
+      }
+    }
+
+    const margin = 24;
+    this.pos.x = Math.max(margin, Math.min(world.screenW - margin, this.pos.x));
+    this.pos.y = Math.max(margin, Math.min(world.screenH - margin, this.pos.y));
+
+    const surfaceZ = this.pos.z;
+    const steps = this.rig.scheduler.update(
+      safeDt,
+      this.pos,
+      this.heading,
+      this.vel,
+      () => surfaceZ,
+      airborne,
+    );
+    if (steps > 0) {
+      this.bodyVerticalVel += 9;
+      callbacks.onStep?.(this.pos.x, this.pos.y, Math.hypot(this.vel.x, this.vel.y));
+      webs.pluckAt(this.pos.x, this.pos.y, 0.25, 45);
+    }
+
+    const visualPos = {
+      x: this.pos.x,
+      y: this.pos.y,
+      z: this.pos.z + this.bodyVerticalOffset,
+    };
+    const speed = Math.hypot(this.vel.x, this.vel.y);
+    this.rig.syncVisual(visualPos, this.heading, this.pitch, this.roll, this.timeSec, {
+      grooming,
+      crouching,
+      pouncing: this.state === 'POUNCE',
+      happyDance,
+      sleeping,
+      speed,
+      airborne,
+      headTiltRad: this.headTilt,
+      fullness: this.fullness,
+      webSpinning,
+    });
+  }
+
+  private startPounce(targetX: number, targetY: number, callbacks: SpiderCallbacks): void {
+    this.pounceStart = { ...this.pos };
+    this.pounceEnd = { x: targetX, y: targetY, z: 0 };
+    this.pounceProgress = 0;
+    this.rappelAnchor = { ...this.pos, z: 2 };
+    this.heading = Math.atan2(targetY - this.pos.y, targetX - this.pos.x);
+    callbacks.onSilkPluck?.(this.pos.x, this.pos.y, 0.6);
+    this.transitionTo('POUNCE', 0.5);
+  }
+
+  private steerToward(tx: number, ty: number, speed: number, dt: number): void {
+    const dx = tx - this.pos.x;
+    const dy = ty - this.pos.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1.5) {
+      this.vel.x = 0;
+      this.vel.y = 0;
+      this.roll *= 0.85;
+      return;
+    }
+    const desiredHeading = Math.atan2(dy, dx);
+    const turnDiff = normalizeAngle(desiredHeading - this.heading);
+    this.heading = lerpAngle(this.heading, desiredHeading, Math.min(1, dt * 9.5));
+    // Subtle natural lean into turns
+    this.roll = Math.max(-0.18, Math.min(0.18, turnDiff * 0.25));
+    const moveSpeed = Math.min(speed, dist / Math.max(0.016, dt));
+    this.vel.x = Math.cos(this.heading) * moveSpeed;
+    this.vel.y = Math.sin(this.heading) * moveSpeed;
+    this.pos.x += this.vel.x * dt;
+    this.pos.y += this.vel.y * dt;
+  }
+
+  private chooseNextActivity(
+    world: WindowWorld,
+    webs: WebSystem,
+    cursor: { x: number; y: number },
+    config: AppConfig,
+    eggs: EggSacRecord[] = [],
+  ): void {
+    const r = this.rand();
+    const distCursor = Math.hypot(cursor.x - this.pos.x, cursor.y - this.pos.y);
+    const stage = this.pet.stage ?? 'adult';
+    const hunger = this.pet.hunger ?? 75;
+    const affection = this.pet.affection ?? 50;
+    const trust = this.pet.trust ?? 40;
+
+    // Gentle sleepy curl when hungry or lonely
+    if ((hunger < 28 || affection < 25) && r < 0.45) {
+      this.transitionTo('CURL_SLEEP', 4.5);
+      return;
+    }
+
+    // Mother instinctively checks & guards her egg sac frequently
+    if (eggs.some((e) => e.motherPetId === this.pet.id) && r < 0.34) {
+      this.activeEggId = eggs.find((e) => e.motherPetId === this.pet.id)?.id ?? null;
+      this.transitionTo('GUARD_EGG', 5.0);
+      return;
+    }
+
+    // Bonded spider comes to sit affectionately near your active cursor
+    if (trust >= 45 && distCursor < 560 && r >= 0.18 && r < 0.36) {
+      this.transitionTo('COMPANION_PERCH', 4.5 + this.rand() * 2.5);
+      return;
+    }
+
+    if (config.windowClimbing && r < 0.24) {
+      const ledge = world.findNearestLedge(this.pos.x, this.pos.y, 380);
+      if (ledge) {
+        this.activeLedge = ledge;
+        const w = world.getWindowById(ledge.windowId);
+        if (w) this.lastWindowSnapshot = { id: w.id, x: w.left, y: w.top };
+        this.targetPos = { x: ledge.x1, y: ledge.y1, z: 2.5 };
+        this.transitionTo('CLIMB_WINDOW', 5.0 + this.rand() * 4.0);
+        return;
+      }
+    }
+
+    if (config.windowPeeking && r >= 0.24 && r < 0.4) {
+      const peek = world.findPeekSpot(this.pos.x, this.pos.y, 400);
+      if (peek) {
+        this.activePeek = peek;
+        this.transitionTo('PEEK_BEHIND', 3.6);
+        return;
+      }
+    }
+
+    // Juvenile and above unlock full autonomous orb-web spinning
+    if (
+      stage !== 'spiderling' &&
+      config.webWeaving &&
+      webs.webs.length < Math.max(1, Math.round(config.webDensity * 4)) &&
+      r >= 0.4 &&
+      r < 0.4 + this.spec.webAffinity * 0.35
+    ) {
+      this.triggerWeaveWeb(world, webs);
+      return;
+    }
+
+    if (distCursor < 380 && r < 0.65 + config.aggression * 0.2) {
+      this.targetPos = { x: cursor.x, y: cursor.y, z: 0 };
+      this.transitionTo('STALK', 3.2);
+      return;
+    }
+
+    if (r > 0.86) {
+      this.transitionTo('GROOM', 1.8 + this.rand() * 1.4);
+      return;
+    }
+
+    if (r > 0.72) {
+      this.transitionTo('IDLE_BREATHE', 1.5 + this.rand() * 2.0);
+      return;
+    }
+
+    this.pickRandomWanderTarget(world.screenW, world.screenH);
+    this.transitionTo('WANDER', 3.5 + this.rand() * 3.5);
+  }
+}

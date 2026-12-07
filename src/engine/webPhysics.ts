@@ -1,0 +1,575 @@
+import * as THREE from 'three';
+import type { Vec3 } from './ikGait';
+import type { WorldWindow } from './windowWorld';
+
+export interface WebNode {
+  x: number;
+  y: number;
+  z: number;
+  oldX: number;
+  oldY: number;
+  oldZ: number;
+  pinned: boolean;
+  windowId?: number;
+  winOffsetX?: number;
+  winOffsetY?: number;
+  vibration: number;
+}
+
+export interface WebStrand {
+  a: number;
+  b: number;
+  restLen: number;
+  stiffness: number;
+  tearRatio: number;
+  broken: boolean;
+}
+
+export interface WebAnchorInput {
+  x: number;
+  y: number;
+  z?: number;
+  windowId?: number;
+  winOffsetX?: number;
+  winOffsetY?: number;
+}
+
+export interface SilkWeb {
+  id: number;
+  nodes: WebNode[];
+  strands: WebStrand[];
+  centerX: number;
+  centerY: number;
+  radius: number;
+  ringNodesBySpoke: number[][];
+  hubIndex: number;
+}
+
+const UP_Y = new THREE.Vector3(0, 1, 0);
+const TMP_A = new THREE.Vector3();
+const TMP_B = new THREE.Vector3();
+const TMP_DIR = new THREE.Vector3();
+const TMP_MID = new THREE.Vector3();
+const TMP_QUAT = new THREE.Quaternion();
+const TMP_SCALE = new THREE.Vector3();
+const TMP_MAT = new THREE.Matrix4();
+
+export class WebSystem {
+  readonly group = new THREE.Group();
+  readonly webs: SilkWeb[] = [];
+  private nextWebId = 1;
+  private readonly maxInstances = 500;
+  private silkInst: THREE.InstancedMesh | null = null;
+  private shadowInst: THREE.InstancedMesh | null = null;
+
+  constructor(private readonly maxWebs = 5) {}
+
+  private ensureMeshes(): void {
+    if (this.silkInst) return;
+    const geo = new THREE.CylinderGeometry(0.65, 0.65, 1, 4, 1, true);
+
+    const shadowMat = new THREE.MeshBasicMaterial({
+      color: 0x0f172a,
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false,
+    });
+    const silkMat = new THREE.MeshBasicMaterial({
+      color: 0xf1f5f9,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+
+    this.shadowInst = new THREE.InstancedMesh(geo, shadowMat, this.maxInstances);
+    this.silkInst = new THREE.InstancedMesh(geo, silkMat, this.maxInstances);
+    this.shadowInst.frustumCulled = false;
+    this.silkInst.frustumCulled = false;
+    this.shadowInst.count = 0;
+    this.silkInst.count = 0;
+    this.group.add(this.shadowInst, this.silkInst);
+  }
+
+  private addNode(
+    web: SilkWeb,
+    x: number,
+    y: number,
+    z: number,
+    pinned: boolean,
+    anchorMeta?: WebAnchorInput,
+  ): number {
+    web.nodes.push({
+      x,
+      y,
+      z,
+      oldX: x,
+      oldY: y,
+      oldZ: z,
+      pinned,
+      windowId: anchorMeta?.windowId,
+      winOffsetX: anchorMeta?.winOffsetX,
+      winOffsetY: anchorMeta?.winOffsetY,
+      vibration: 0,
+    });
+    return web.nodes.length - 1;
+  }
+
+  private addStrand(
+    web: SilkWeb,
+    a: number,
+    b: number,
+    stiffness = 0.62,
+    tearRatio = 5.5,
+  ): void {
+    const dx = web.nodes[b].x - web.nodes[a].x;
+    const dy = web.nodes[b].y - web.nodes[a].y;
+    const dz = web.nodes[b].z - web.nodes[a].z;
+    const dist = Math.max(2, Math.hypot(dx, dy, dz));
+    web.strands.push({
+      a,
+      b,
+      restLen: dist * 0.99,
+      stiffness,
+      tearRatio,
+      broken: false,
+    });
+  }
+
+  /**
+   * Begins an empty web scaffold so a spider can visibly weave it strand by strand.
+   */
+  beginProgressiveWeb(anchors: WebAnchorInput[], rings = 4): SilkWeb | null {
+    if (anchors.length < 3) return null;
+    if (this.webs.length >= this.maxWebs) {
+      this.webs.shift();
+    }
+
+    let cx = 0;
+    let cy = 0;
+    let maxRadius = 30;
+    for (const a of anchors) {
+      cx += a.x;
+      cy += a.y;
+    }
+    cx /= anchors.length;
+    cy /= anchors.length;
+    for (const a of anchors) {
+      maxRadius = Math.max(maxRadius, Math.hypot(a.x - cx, a.y - cy));
+    }
+
+    const web: SilkWeb = {
+      id: this.nextWebId++,
+      nodes: [],
+      strands: [],
+      centerX: cx,
+      centerY: cy,
+      radius: maxRadius,
+      ringNodesBySpoke: [],
+      hubIndex: 0,
+    };
+
+    web.hubIndex = this.addNode(web, cx, cy, 2, false);
+    for (let s = 0; s < anchors.length; s++) {
+      const anc = anchors[s];
+      const ringIndices: number[] = [];
+      for (let r = 1; r <= rings; r++) {
+        const t = r / (rings + 1);
+        ringIndices.push(
+          this.addNode(
+            web,
+            cx + (anc.x - cx) * t,
+            cy + (anc.y - cy) * t,
+            2,
+            false,
+          ),
+        );
+      }
+      ringIndices.push(this.addNode(web, anc.x, anc.y, anc.z ?? 2, true, anc));
+      web.ringNodesBySpoke.push(ringIndices);
+    }
+
+    this.webs.push(web);
+    return web;
+  }
+
+  /**
+   * Connects one radial spoke (from hub to anchor s) as the spider physically reaches it.
+   */
+  layRadialSpoke(web: SilkWeb, spokeIdx: number): void {
+    const ring = web.ringNodesBySpoke[spokeIdx];
+    if (!ring) return;
+    let prev = web.hubIndex;
+    for (let r = 0; r < ring.length; r++) {
+      this.addStrand(web, prev, ring[r], 0.68, 5.5);
+      prev = ring[r];
+    }
+    // Also connect outer perimeter frame to previous spoke anchor
+    if (spokeIdx > 0) {
+      const prevRing = web.ringNodesBySpoke[spokeIdx - 1];
+      this.addStrand(web, prevRing[prevRing.length - 1], ring[ring.length - 1], 0.72, 5.5);
+    }
+    if (spokeIdx === web.ringNodesBySpoke.length - 1 && web.ringNodesBySpoke.length > 2) {
+      const firstRing = web.ringNodesBySpoke[0];
+      this.addStrand(web, ring[ring.length - 1], firstRing[firstRing.length - 1], 0.72, 5.5);
+    }
+    this.pluckAt(web.nodes[ring[ring.length - 1]].x, web.nodes[ring[ring.length - 1]].y, 0.35, 70);
+  }
+
+  /**
+   * Connects one spiral capture ring segment between spokeIdx and next spoke on ringIdx.
+   */
+  laySpiralSegment(web: SilkWeb, ringIdx: number, spokeIdx: number): void {
+    const spokeCount = web.ringNodesBySpoke.length;
+    if (spokeCount < 3) return;
+    const curRing = web.ringNodesBySpoke[spokeIdx];
+    const nextRing = web.ringNodesBySpoke[(spokeIdx + 1) % spokeCount];
+    if (!curRing || !nextRing || ringIdx >= curRing.length - 1) return;
+    this.addStrand(web, curRing[ringIdx], nextRing[ringIdx], 0.52, 5.2);
+    const n = web.nodes[curRing[ringIdx]];
+    this.pluckAt(n.x, n.y, 0.28, 55);
+  }
+
+  /**
+   * Complete web helper (kept for direct tests & instant scaffolding).
+   */
+  spawnCornerOrSpanWeb(anchors: WebAnchorInput[], rings = 4): SilkWeb | null {
+    const web = this.beginProgressiveWeb(anchors, rings);
+    if (!web) return null;
+    for (let s = 0; s < anchors.length; s++) {
+      this.layRadialSpoke(web, s);
+    }
+    for (let r = 0; r < rings; r++) {
+      for (let s = 0; s < anchors.length; s++) {
+        this.laySpiralSegment(web, r, s);
+      }
+    }
+    return web;
+  }
+
+  clearAll(): void {
+    this.webs.length = 0;
+    this.syncGeometry();
+  }
+
+  pluckAt(x: number, y: number, strength = 1.0, radius = 95): void {
+    const clampedStrength = Math.min(1.6, Math.max(0, strength));
+    for (const web of this.webs) {
+      for (const n of web.nodes) {
+        if (n.pinned) continue;
+        const d = Math.hypot(n.x - x, n.y - y);
+        if (d < radius) {
+          const falloff = 1 - d / radius;
+          n.vibration = Math.min(1.4, n.vibration + clampedStrength * falloff);
+          n.oldZ -= clampedStrength * falloff * 2.2;
+        }
+      }
+    }
+  }
+
+  applyGlobalImpulse(strength: number): void {
+    if (strength <= 0.02) return;
+    for (const web of this.webs) {
+      for (const n of web.nodes) {
+        if (n.pinned) continue;
+        n.vibration = Math.min(1.0, n.vibration + strength * 0.4);
+        n.oldZ -= strength * 0.9;
+      }
+    }
+  }
+
+  findCatchingWeb(x: number, y: number): SilkWeb | null {
+    for (const web of this.webs) {
+      if (web.strands.length < 6) continue; // Don't trap before basic frame is spun
+      if (Math.hypot(x - web.centerX, y - web.centerY) < web.radius * 0.8) {
+        const intactCount = web.strands.reduce((acc, s) => acc + (s.broken ? 0 : 1), 0);
+        if (intactCount >= 6) return web;
+      }
+    }
+    return null;
+  }
+
+  hasIntactSilkAt(x: number, y: number, webId?: number): boolean {
+    for (const web of this.webs) {
+      if (webId !== undefined && web.id !== webId) continue;
+      for (const s of web.strands) {
+        if (s.broken) continue;
+        const a = web.nodes[s.a];
+        const b = web.nodes[s.b];
+        const mx = (a.x + b.x) * 0.5;
+        const my = (a.y + b.y) * 0.5;
+        if (Math.hypot(x - mx, y - my) < 56) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Expects WorldWindow coordinates in the SAME +Y-up world coordinate system as WebNode!
+   */
+  step(dt: number, windows: WorldWindow[] = []): void {
+    const safeDt = Math.min(0.033, Math.max(0.0005, dt));
+    const winMap = new Map<number, WorldWindow>();
+    for (const w of windows) {
+      winMap.set(w.id, w);
+    }
+
+    const subSteps = 8;
+    const gravityY = -1.6; // ultra-lightweight silk gentle sag
+    const damping = 0.91;
+
+    for (const web of this.webs) {
+      for (const n of web.nodes) {
+        if (n.pinned && n.windowId !== undefined) {
+          const w = winMap.get(n.windowId);
+          if (w && n.winOffsetX !== undefined && n.winOffsetY !== undefined) {
+            n.x = w.left + n.winOffsetX;
+            n.y = w.bottom + n.winOffsetY;
+            n.oldX = n.x;
+            n.oldY = n.y;
+          } else if (!w) {
+            n.pinned = false;
+            n.windowId = undefined;
+          }
+        }
+        n.vibration = Math.max(0, n.vibration - safeDt * 1.8);
+      }
+
+      for (const n of web.nodes) {
+        if (n.pinned) continue;
+        const vx = Math.max(-18, Math.min(18, (n.x - n.oldX) * damping));
+        const vy = Math.max(-18, Math.min(18, (n.y - n.oldY) * damping));
+        const vz = Math.max(-8, Math.min(8, (n.z - n.oldZ) * 0.88));
+        n.oldX = n.x;
+        n.oldY = n.y;
+        n.oldZ = n.z;
+        n.x += vx;
+        n.y += vy + gravityY * safeDt;
+        n.z = Math.max(0.5, Math.min(28, n.z + vz + (2.0 - n.z) * 0.12));
+      }
+
+      for (let iter = 0; iter < subSteps; iter++) {
+        for (const st of web.strands) {
+          if (st.broken) continue;
+          const na = web.nodes[st.a];
+          const nb = web.nodes[st.b];
+          const dx = nb.x - na.x;
+          const dy = nb.y - na.y;
+          const dz = nb.z - na.z;
+          const dist = Math.hypot(dx, dy, dz);
+
+          if (!Number.isFinite(dist)) {
+            st.broken = true;
+            continue;
+          }
+          if (dist < 1e-4) {
+            continue;
+          }
+          // Only tear on major window drag (> tearRatio * restLen)
+          if (dist > st.restLen * st.tearRatio) {
+            st.broken = true;
+            continue;
+          }
+
+          const diff = ((dist - st.restLen) / dist) * st.stiffness;
+          const ox = dx * diff;
+          const oy = dy * diff;
+          const oz = dz * diff;
+
+          if (na.pinned && nb.pinned) continue;
+          if (na.pinned) {
+            nb.x -= ox;
+            nb.y -= oy;
+            nb.z -= oz;
+          } else if (nb.pinned) {
+            na.x += ox;
+            na.y += oy;
+            na.z += oz;
+          } else {
+            na.x += ox * 0.5;
+            na.y += oy * 0.5;
+            na.z += oz * 0.5;
+            nb.x -= ox * 0.5;
+            nb.y -= oy * 0.5;
+            nb.z -= oz * 0.5;
+          }
+        }
+      }
+
+      let sx = 0;
+      let sy = 0;
+      let count = 0;
+      for (const n of web.nodes) {
+        if (Number.isFinite(n.x) && Number.isFinite(n.y)) {
+          sx += n.x;
+          sy += n.y;
+          count++;
+        }
+      }
+      if (count > 0) {
+        web.centerX = sx / count;
+        web.centerY = sy / count;
+      }
+    }
+
+    // Remove webs whose strands have completely broken
+    for (let i = this.webs.length - 1; i >= 0; i--) {
+      if (this.webs[i].strands.length > 0 && !this.webs[i].strands.some((s) => !s.broken)) {
+        this.webs.splice(i, 1);
+      }
+    }
+  }
+
+  syncGeometry(): void {
+    this.ensureMeshes();
+    if (!this.silkInst || !this.shadowInst) return;
+
+    let idx = 0;
+    const col = new THREE.Color();
+
+    for (const web of this.webs) {
+      for (const st of web.strands) {
+        if (st.broken || idx >= this.maxInstances) continue;
+        const a = web.nodes[st.a];
+        const b = web.nodes[st.b];
+        if (!Number.isFinite(a.x) || !Number.isFinite(b.x)) continue;
+
+        TMP_A.set(a.x, a.y, a.z);
+        TMP_B.set(b.x, b.y, b.z);
+        TMP_DIR.subVectors(TMP_B, TMP_A);
+        const len = TMP_DIR.length();
+        if (len < 0.25) continue;
+
+        TMP_MID.addVectors(TMP_A, TMP_B).multiplyScalar(0.5);
+        TMP_DIR.divideScalar(len);
+        TMP_QUAT.setFromUnitVectors(UP_Y, TMP_DIR);
+
+        const vib = Math.min(1, (a.vibration + b.vibration) * 0.5);
+        const thick = 0.85 + vib * 0.45;
+        TMP_SCALE.set(thick, len, thick);
+        TMP_MAT.compose(TMP_MID, TMP_QUAT, TMP_SCALE);
+        this.silkInst.setMatrixAt(idx, TMP_MAT);
+
+        col.setRGB(0.88 + vib * 0.12, 0.92 + vib * 0.08, 0.97 + vib * 0.03);
+        this.silkInst.setColorAt(idx, col);
+
+        TMP_MID.x += 1.0;
+        TMP_MID.y -= 1.0;
+        TMP_MID.z = Math.max(0.2, TMP_MID.z - 0.6);
+        TMP_SCALE.set(thick * 1.12, len, thick * 1.12);
+        TMP_MAT.compose(TMP_MID, TMP_QUAT, TMP_SCALE);
+        this.shadowInst.setMatrixAt(idx, TMP_MAT);
+
+        idx++;
+      }
+    }
+
+    this.silkInst.count = idx;
+    this.shadowInst.count = idx;
+    this.silkInst.instanceMatrix.needsUpdate = true;
+    this.shadowInst.instanceMatrix.needsUpdate = true;
+    if (this.silkInst.instanceColor) {
+      this.silkInst.instanceColor.needsUpdate = true;
+    }
+  }
+
+  getActiveStrandCount(): number {
+    let count = 0;
+    for (const w of this.webs) {
+      for (const s of w.strands) {
+        if (!s.broken) count++;
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Generates consistent +Y-up world anchors near the spider (screen corners, window corners, or local polygon).
+   */
+  getNearbyAnchors(
+    x: number,
+    y: number,
+    screenW: number,
+    screenH: number,
+    windows: WorldWindow[],
+  ): WebAnchorInput[] {
+    const corners: Array<[number, number, number, number]> = [
+      [0, screenH, 1, -1],
+      [screenW, screenH, -1, -1],
+      [0, 0, 1, 1],
+      [screenW, 0, -1, 1],
+    ];
+    for (const [cx, cy, sx, sy] of corners) {
+      if (Math.hypot(x - cx, y - cy) < 320) {
+        return [
+          { x: cx + sx * 12, y: cy + sy * 12 },
+          { x: cx + sx * 220, y: cy + sy * 12 },
+          { x: cx + sx * 190, y: cy + sy * 125 },
+          { x: cx + sx * 115, y: cy + sy * 195 },
+          { x: cx + sx * 12, y: cy + sy * 220 },
+        ];
+      }
+    }
+
+    for (const w of windows) {
+      if (w.w < 200 || w.h < 150) continue;
+      // Top-left corner of window in +Y-up world coords is (w.left, w.top)
+      if (Math.hypot(x - w.left, y - w.top) < 260) {
+        return [
+          { x: w.left, y: w.top, windowId: w.id, winOffsetX: 0, winOffsetY: w.h },
+          { x: w.left + 175, y: w.top, windowId: w.id, winOffsetX: 175, winOffsetY: w.h },
+          { x: w.left + 145, y: w.top - 110, windowId: w.id, winOffsetX: 145, winOffsetY: w.h - 110 },
+          { x: w.left, y: w.top - 175, windowId: w.id, winOffsetX: 0, winOffsetY: w.h - 175 },
+        ];
+      }
+    }
+
+    const r = 130;
+    const cx = Math.max(r + 30, Math.min(screenW - r - 30, x));
+    const cy = Math.max(r + 30, Math.min(screenH - r - 30, y));
+    const anchors: WebAnchorInput[] = [];
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2 + 0.3;
+      anchors.push({
+        x: cx + Math.cos(a) * r,
+        y: cy + Math.sin(a) * r,
+      });
+    }
+    return anchors;
+  }
+}
+
+export class SilkDraglinePool {
+  readonly group = new THREE.Group();
+  private readonly lines = new Map<string, THREE.Line>();
+
+  updateLine(id: string, from: Vec3 | null, to: Vec3 | null): void {
+    let line = this.lines.get(id);
+    if (!from || !to) {
+      if (line) line.visible = false;
+      return;
+    }
+    if (!line) {
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(from.x, from.y, from.z),
+        new THREE.Vector3(to.x, to.y, to.z),
+      ]);
+      const mat = new THREE.LineBasicMaterial({
+        color: 0xf1f5f9,
+        transparent: true,
+        opacity: 0.78,
+      });
+      line = new THREE.Line(geo, mat);
+      line.frustumCulled = false;
+      this.group.add(line);
+      this.lines.set(id, line);
+    } else {
+      line.visible = true;
+      const pos = line.geometry.getAttribute('position') as THREE.BufferAttribute;
+      pos.setXYZ(0, from.x, from.y, from.z);
+      pos.setXYZ(1, to.x, to.y, to.z);
+      pos.needsUpdate = true;
+    }
+  }
+}

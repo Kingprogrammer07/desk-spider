@@ -1,0 +1,434 @@
+pub mod overlay;
+pub mod screen_watch;
+pub mod settings;
+pub mod tray;
+pub mod win32_tracker;
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+use overlay::{
+    create_overlay_window, set_interactive_mode_internal, show_control_window,
+    sync_overlay_visibility, update_overlay_bounds, InteractiveMode, OverlayRuntimeState,
+};
+use settings::{
+    apply_care_action, current_local_ymd, default_config_path, hatch_egg_sac, lay_egg_sac,
+    load_config, rollover_calendar_day, sanitize_config, save_config, warm_egg_sac, AppConfig,
+    CareActionKind, CareStepResult, EggSacRecord, PetProfile, SettingsState,
+};
+use win32_tracker::{query_virtual_bounds, sample_desktop_snapshot};
+
+#[tauri::command]
+fn get_config(state: State<'_, SettingsState>) -> AppConfig {
+    state.config.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn save_config_cmd(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    config: AppConfig,
+) -> Result<AppConfig, String> {
+    let clean = sanitize_config(config);
+    let prev_multi = state.config.lock().unwrap().multi_monitor;
+    let prev_auto = state.config.lock().unwrap().autostart;
+
+    save_config(&state.path, &clean)?;
+    *state.config.lock().unwrap() = clean.clone();
+
+    if clean.autostart != prev_auto {
+        let autolaunch = app.autolaunch();
+        if clean.autostart {
+            let _ = autolaunch.enable();
+        } else {
+            let _ = autolaunch.disable();
+        }
+    }
+
+    if clean.multi_monitor != prev_multi {
+        let scale = app
+            .get_webview_window("overlay")
+            .and_then(|w| w.scale_factor().ok())
+            .unwrap_or(1.0);
+        let bounds = query_virtual_bounds(clean.multi_monitor, scale);
+        update_overlay_bounds(&app, bounds);
+    }
+
+    let _ = app.emit_to("overlay", "config-updated", &clean);
+    let _ = app.emit_to("control", "config-updated", &clean);
+    Ok(clean)
+}
+
+#[tauri::command]
+fn overlay_ready(app: AppHandle, state: State<'_, OverlayRuntimeState>) {
+    *state.ready.lock().unwrap() = true;
+    sync_overlay_visibility(&app);
+}
+
+#[tauri::command]
+fn set_interactive_mode(app: AppHandle, mode: InteractiveMode) {
+    set_interactive_mode_internal(&app, mode);
+}
+
+#[tauri::command]
+fn get_interactive_mode(state: State<'_, OverlayRuntimeState>) -> InteractiveMode {
+    *state.interactive_mode.lock().unwrap()
+}
+
+#[tauri::command]
+fn dispatch_overlay_action(app: AppHandle, action: String, payload: Option<String>) {
+    let arg = payload.unwrap_or_default();
+    let _ = app.emit_to("overlay", "overlay-action", (action, arg));
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FeedOutcome {
+    config: AppConfig,
+    molted: bool,
+    unlocked_daily_growth: bool,
+}
+
+#[tauri::command]
+fn record_pet_feed(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    pet_id: String,
+    xp_gain: u32,
+) -> Result<FeedOutcome, String> {
+    record_care_action(app, state, pet_id, CareActionKind::Feed, Some(xp_gain))
+}
+
+#[tauri::command]
+fn record_care_action(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    pet_id: String,
+    action: CareActionKind,
+    xp_gain: Option<u32>,
+) -> Result<FeedOutcome, String> {
+    let today = current_local_ymd();
+    let mut cfg = state.config.lock().unwrap();
+    rollover_calendar_day(&mut cfg, &today);
+    let sandbox = cfg.sandbox_growth;
+    let mut step = CareStepResult {
+        molted: false,
+        unlocked_daily_growth: false,
+    };
+    if let Some(pet) = cfg.pets.iter_mut().find(|p| p.id == pet_id) {
+        step = apply_care_action(pet, action, xp_gain.unwrap_or(2), &today, sandbox);
+    }
+    let updated = cfg.clone();
+    drop(cfg);
+
+    save_config(&state.path, &updated)?;
+    let _ = app.emit_to("control", "config-updated", &updated);
+    let _ = app.emit_to("overlay", "config-updated", &updated);
+    Ok(FeedOutcome {
+        config: updated,
+        molted: step.molted,
+        unlocked_daily_growth: step.unlocked_daily_growth,
+    })
+}
+
+#[tauri::command]
+fn lay_egg_sac_cmd(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    pet_id: String,
+    x_norm: Option<f64>,
+    y_norm: Option<f64>,
+) -> Result<(AppConfig, EggSacRecord), String> {
+    let today = current_local_ymd();
+    let mut cfg = state.config.lock().unwrap();
+    rollover_calendar_day(&mut cfg, &today);
+    let egg = lay_egg_sac(
+        &mut cfg,
+        &pet_id,
+        x_norm.unwrap_or(0.24),
+        y_norm.unwrap_or(0.24),
+        &today,
+    )?;
+    let updated = cfg.clone();
+    drop(cfg);
+
+    save_config(&state.path, &updated)?;
+    let _ = app.emit_to("control", "config-updated", &updated);
+    let _ = app.emit_to("overlay", "config-updated", &updated);
+    Ok((updated, egg))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WarmOutcome {
+    config: AppConfig,
+    incubation: f64,
+    ready_to_hatch: bool,
+}
+
+#[tauri::command]
+fn warm_egg_sac_cmd(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    egg_id: String,
+) -> Result<WarmOutcome, String> {
+    let today = current_local_ymd();
+    let mut cfg = state.config.lock().unwrap();
+    rollover_calendar_day(&mut cfg, &today);
+    let (incubation, ready_to_hatch) = warm_egg_sac(&mut cfg, &egg_id, &today)?;
+    let updated = cfg.clone();
+    drop(cfg);
+
+    save_config(&state.path, &updated)?;
+    let _ = app.emit_to("control", "config-updated", &updated);
+    let _ = app.emit_to("overlay", "config-updated", &updated);
+    Ok(WarmOutcome {
+        config: updated,
+        incubation,
+        ready_to_hatch,
+    })
+}
+
+#[tauri::command]
+fn hatch_egg_sac_cmd(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    egg_id: String,
+    child_name: Option<String>,
+) -> Result<(AppConfig, PetProfile), String> {
+    let today = current_local_ymd();
+    let mut cfg = state.config.lock().unwrap();
+    rollover_calendar_day(&mut cfg, &today);
+    let child = hatch_egg_sac(&mut cfg, &egg_id, child_name, &today)?;
+    let updated = cfg.clone();
+    drop(cfg);
+
+    save_config(&state.path, &updated)?;
+    let _ = app.emit_to("control", "config-updated", &updated);
+    let _ = app.emit_to("overlay", "config-updated", &updated);
+    let _ = app.emit_to("overlay", "egg-hatched", &child);
+    Ok((updated, child))
+}
+
+#[tauri::command]
+fn open_control_panel(app: AppHandle) {
+    show_control_window(&app);
+}
+
+#[tauri::command]
+fn toggle_overlay_hidden(app: AppHandle, state: State<'_, OverlayRuntimeState>) -> bool {
+    let mut hidden = state.hidden_by_user.lock().unwrap();
+    *hidden = !*hidden;
+    let now_hidden = *hidden;
+    drop(hidden);
+    sync_overlay_visibility(&app);
+    now_hidden
+}
+
+#[tauri::command]
+fn is_overlay_hidden(state: State<'_, OverlayRuntimeState>) -> bool {
+    *state.hidden_by_user.lock().unwrap()
+}
+
+fn spawn_win32_telemetry(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut last_cursor = (0.0, 0.0);
+        let mut last_input_tick: u32 = 0;
+        let mut impulse_level = 0.0;
+        let mut prev_luma: Option<Vec<u8>> = None;
+        let mut last_flash_ms: u64 = 0;
+        let mut prev_instant = Instant::now();
+        let mut last_fs_state = false;
+
+        loop {
+            let now_instant = Instant::now();
+            let dt = (now_instant - prev_instant).as_secs_f64().clamp(0.008, 0.25);
+            prev_instant = now_instant;
+
+            let cfg = {
+                let settings = app.state::<SettingsState>();
+                let guard = settings.config.lock().unwrap();
+                guard.clone()
+            };
+
+            let hidden_by_user = {
+                let ov = app.state::<OverlayRuntimeState>();
+                let val = *ov.hidden_by_user.lock().unwrap();
+                val
+            };
+
+            let scale = app
+                .get_webview_window("overlay")
+                .and_then(|w| w.scale_factor().ok())
+                .unwrap_or(1.0);
+            let bounds = query_virtual_bounds(cfg.multi_monitor, scale);
+
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+
+            let snap = sample_desktop_snapshot(
+                bounds,
+                &mut last_cursor,
+                &mut last_input_tick,
+                &mut impulse_level,
+                &mut prev_luma,
+                cfg.vibration_reaction && !cfg.paused && !hidden_by_user,
+                cfg.screen_flash_reaction && !cfg.paused && !hidden_by_user,
+                &mut last_flash_ms,
+                now_ms,
+                dt,
+            );
+
+            let should_hide_fs = cfg.hide_on_fullscreen && snap.fullscreen_active;
+            if should_hide_fs != last_fs_state {
+                last_fs_state = should_hide_fs;
+                {
+                    let ov = app.state::<OverlayRuntimeState>();
+                    *ov.hidden_by_fullscreen.lock().unwrap() = should_hide_fs;
+                }
+                sync_overlay_visibility(&app);
+            }
+
+            if !hidden_by_user && !should_hide_fs {
+                let _ = app.emit_to("overlay", "desktop-snapshot", &snap);
+            }
+
+            let sleep_ms = if hidden_by_user || should_hide_fs || cfg.paused {
+                180
+            } else {
+                16
+            };
+            std::thread::sleep(Duration::from_millis(sleep_ms));
+        }
+    });
+}
+
+fn register_global_hotkeys(app: &AppHandle) {
+    let gs = app.global_shortcut();
+
+    let app_s = app.clone();
+    let _ = gs.on_shortcut("Ctrl+Alt+S", move |_app, _shortcut, event| {
+        if event.state == ShortcutState::Pressed {
+            let state = app_s.state::<OverlayRuntimeState>();
+            let mut hidden = state.hidden_by_user.lock().unwrap();
+            *hidden = !*hidden;
+            drop(hidden);
+            sync_overlay_visibility(&app_s);
+        }
+    });
+
+    let app_l = app.clone();
+    let _ = gs.on_shortcut("Ctrl+Alt+L", move |_app, _shortcut, event| {
+        if event.state == ShortcutState::Pressed {
+            let state = app_l.state::<OverlayRuntimeState>();
+            let cur = *state.interactive_mode.lock().unwrap();
+            let next = if cur == InteractiveMode::Laser {
+                InteractiveMode::Passive
+            } else {
+                InteractiveMode::Laser
+            };
+            set_interactive_mode_internal(&app_l, next);
+        }
+    });
+
+    let app_f = app.clone();
+    let _ = gs.on_shortcut("Ctrl+Alt+F", move |_app, _shortcut, event| {
+        if event.state == ShortcutState::Pressed {
+            let _ = app_f.emit_to("overlay", "overlay-action", ("spawn_bug", ""));
+        }
+    });
+
+    let app_o = app.clone();
+    let _ = gs.on_shortcut("Ctrl+Alt+O", move |_app, _shortcut, event| {
+        if event.state == ShortcutState::Pressed {
+            show_control_window(&app_o);
+        }
+    });
+
+    let app_p = app.clone();
+    let _ = gs.on_shortcut("Ctrl+Alt+P", move |_app, _shortcut, event| {
+        if event.state == ShortcutState::Pressed {
+            let state = app_p.state::<OverlayRuntimeState>();
+            let cur = *state.interactive_mode.lock().unwrap();
+            let next = if cur == InteractiveMode::Pet {
+                InteractiveMode::Passive
+            } else {
+                InteractiveMode::Pet
+            };
+            set_interactive_mode_internal(&app_p, next);
+        }
+    });
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let cfg_path = default_config_path();
+    let first_run = !cfg_path.exists();
+    let initial_cfg = load_config(&cfg_path);
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(SettingsState {
+            path: cfg_path,
+            config: Mutex::new(initial_cfg.clone()),
+        })
+        .manage(OverlayRuntimeState::default())
+        .invoke_handler(tauri::generate_handler![
+            get_config,
+            save_config_cmd,
+            overlay_ready,
+            set_interactive_mode,
+            get_interactive_mode,
+            dispatch_overlay_action,
+            record_pet_feed,
+            record_care_action,
+            lay_egg_sac_cmd,
+            warm_egg_sac_cmd,
+            hatch_egg_sac_cmd,
+            open_control_panel,
+            toggle_overlay_hidden,
+            is_overlay_hidden,
+        ])
+        .setup(move |app| {
+            let handle = app.handle();
+
+            // Intercept close on Control Panel so closing it keeps Desk Spider alive in Tray
+            if let Some(ctl) = handle.get_webview_window("control") {
+                let ctl_clone = ctl.clone();
+                ctl.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = ctl_clone.hide();
+                    }
+                });
+                if first_run {
+                    let _ = ctl.show();
+                }
+            }
+
+            let primary_scale = handle
+                .primary_monitor()
+                .ok()
+                .flatten()
+                .map(|m| m.scale_factor())
+                .unwrap_or(1.0);
+            let bounds = query_virtual_bounds(initial_cfg.multi_monitor, primary_scale);
+            create_overlay_window(handle, bounds)?;
+            tray::setup_tray(handle)?;
+            register_global_hotkeys(handle);
+            spawn_win32_telemetry(handle.clone());
+
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

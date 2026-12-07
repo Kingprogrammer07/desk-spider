@@ -1,0 +1,138 @@
+export type SpiderSpeciesId = 'jumping' | 'wolf' | 'black_widow';
+
+export type InteractiveMode = 'passive' | 'laser' | 'bait' | 'pet';
+
+export type InsectKind = 'fruit_fly' | 'mosquito' | 'moth' | 'firefly';
+
+export type LifeStage = 'spiderling' | 'juvenile' | 'adult' | 'matriarch';
+
+export type PetMood = 'ecstatic' | 'happy' | 'curious' | 'hungry' | 'lonely' | 'sleepy';
+
+export type CareActionKind = 'feed' | 'pet' | 'play' | 'greet';
+
+export interface DailyCareState {
+  dateYmd: string;
+  feedsToday: number;
+  petsToday: number;
+  playsToday: number;
+  grewToday: boolean;
+  greetedToday: boolean;
+}
+
+export interface EggSacRecord {
+  id: string;
+  motherPetId: string;
+  motherName: string;
+  species: SpiderSpeciesId;
+  tintHex: string;
+  generation: number;
+  xNorm: number;
+  yNorm: number;
+  incubation: number;
+  warmChecksToday: number;
+  lastWarmDate: string;
+  laidDate: string;
+}
+
+export interface PetProfile {
+  id: string;
+  name: string;
+  species: SpiderSpeciesId;
+  scale: number;
+  tintHex: string;
+  xp: number;
+  level: number;
+  bugsEaten: number;
+  moltsCount: number;
+  stage: LifeStage;
+  mood: PetMood;
+  hunger: number;
+  affection: number;
+  trust: number;
+  energy: number;
+  generation: number;
+  parentName?: string | null;
+  ageDays: number;
+  careStreakDays: number;
+  lastActiveDate: string;
+  daily: DailyCareState;
+}
+
+export interface AppConfig {
+  pets: PetProfile[];
+  eggs: EggSacRecord[];
+  paused: boolean;
+  sandboxGrowth: boolean;
+  windowClimbing: boolean;
+  windowPeeking: boolean;
+  webWeaving: boolean;
+  webDensity: number;
+  insectsEnabled: boolean;
+  insectSpawnRate: number;
+  vibrationReaction: boolean;
+  screenFlashReaction: boolean;
+  hideOnFullscreen: boolean;
+  multiMonitor: boolean;
+  audioMuted: boolean;
+  audioVolume: number;
+  autostart: boolean;
+  aggression: number;
+}
+
+export interface DesktopWindow {
+  id: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  isForeground: boolean;
+  zIndex: number;
+}
+
+export interface ScreenFlash {
+  strength: number;
+  x: number;
+  y: number;
+}
+
+export interface DesktopSnapshot {
+  cursorX: number;
+  cursorY: number;
+  cursorVx: number;
+  cursorVy: number;
+  mouseDown: boolean;
+  inputImpulse: number;
+  screenFlash: ScreenFlash | null;
+  fullscreenActive: boolean;
+  screenW: number;
+  screenH: number;
+  windows: DesktopWindow[];
+  timestampMs: number;
+}
+
+export interface SpeciesSpec {
+  id: SpiderSpeciesId;
+  displayName: string;
+  scientificName: string;
+  summary: string;
+  bodyLengthPx: number;
+  prosomaRatio: number;
+  abdomenRatio: [number, number, number];
+  legLengthFactor: number;
+  legThickness: number;
+  walkSpeed: number;
+  runSpeed: number;
+  stepHeight: number;
+  gaitCadence: number;
+  pounceRange: number;
+  pouncePower: number;
+  webAffinity: number;
+  hairDensity: number;
+  hairLength: number;
+  baseColorHex: string;
+  secondaryColorHex: string;
+  accentColorHex: string;
+  eyeColorHex: string;
+  chitinRoughness: number;
+  chitinClearcoat: number;
+}
