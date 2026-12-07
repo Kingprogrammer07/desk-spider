@@ -45,14 +45,21 @@ function clamp(v: number, lo: number, hi: number): number {
  * How close a hurried cursor may come before the spider runs.
  * Wild spiders (trust 0) keep 150 px; fully bonded ones (trust >= 84) tolerate 50 px.
  */
-export function cursorFleeRadius(trust: number): number {
+export function cursorFleeRadius(trust: number, boldness = 0.5): number {
   const safeTrust = Number.isFinite(trust) ? clamp(trust, 0, 100) : 0;
-  return clamp(MAX_FLEE_RADIUS - safeTrust * 1.2, MIN_FLEE_RADIUS, MAX_FLEE_RADIUS);
+  const safeBold = Number.isFinite(boldness) ? clamp(boldness, 0, 1) : 0.5;
+  // Personality scales the trust radius: a timid spider (0) keeps 1.25x, a bold one (1) 0.75x.
+  return clamp(MAX_FLEE_RADIUS - safeTrust * 1.2, MIN_FLEE_RADIUS, MAX_FLEE_RADIUS) * (1.25 - 0.5 * safeBold);
 }
 
 /** A cursor is a threat when it is inside the flee radius and not moving calmly. */
-export function isCursorThreatening(distToCursor: number, cursorSpeed: number, trust: number): boolean {
-  return distToCursor < cursorFleeRadius(trust) && cursorSpeed > CALM_CURSOR_SPEED;
+export function isCursorThreatening(
+  distToCursor: number,
+  cursorSpeed: number,
+  trust: number,
+  boldness = 0.5,
+): boolean {
+  return distToCursor < cursorFleeRadius(trust, boldness) && cursorSpeed > CALM_CURSOR_SPEED;
 }
 
 /**

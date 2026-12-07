@@ -23,6 +23,15 @@ describe('cursor flee rules', () => {
     expect(cursorFleeRadius(30)).toBeGreaterThan(cursorFleeRadius(60));
   });
 
+  it('lets personality stretch the radius: timid spiders keep more distance, bold ones less', () => {
+    expect(cursorFleeRadius(45, 0.5)).toBeCloseTo(cursorFleeRadius(45));
+    expect(cursorFleeRadius(45, 0.1)).toBeGreaterThan(cursorFleeRadius(45, 0.5));
+    expect(cursorFleeRadius(45, 0.9)).toBeLessThan(cursorFleeRadius(45, 0.5));
+    expect(cursorFleeRadius(0, Number.NaN)).toBe(150);
+    expect(isCursorThreatening(110, 500, 45, 0.1)).toBe(true);
+    expect(isCursorThreatening(110, 500, 45, 0.9)).toBe(false);
+  });
+
   it('treats only hurried cursors inside the radius as a threat', () => {
     expect(isCursorThreatening(60, CALM_CURSOR_SPEED + 1, 20)).toBe(true);
     expect(isCursorThreatening(60, CALM_CURSOR_SPEED, 20)).toBe(false);

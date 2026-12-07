@@ -59,6 +59,8 @@ function defaultPet(): PetProfile {
       grewToday: false,
       greetedToday: true,
     },
+    personality: null,
+    journal: [],
   };
 }
 

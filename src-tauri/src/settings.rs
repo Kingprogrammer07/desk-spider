@@ -1,3 +1,5 @@
+use crate::journal::{self, JournalEntry, JournalKind};
+use crate::personality::{self, Personality, Upbringing};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -173,6 +175,11 @@ pub struct PetProfile {
     pub last_active_date: String,
     #[serde(default)]
     pub daily: DailyCareState,
+    /// Filled by `sanitize_config` (seeded from id + name) when missing in older configs.
+    #[serde(default)]
+    pub personality: Option<Personality>,
+    #[serde(default)]
+    pub journal: Vec<JournalEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -225,6 +232,8 @@ impl Default for PetProfile {
             care_streak_days: 1,
             last_active_date: today.clone(),
             daily: DailyCareState::fresh(&today),
+            personality: None,
+            journal: Vec::new(),
         }
     }
 }
@@ -336,6 +345,9 @@ pub fn rollover_calendar_day(cfg: &mut AppConfig, today_ymd: &str) -> bool {
                     || pet.daily.plays_today > 0;
                 if gap == 1 && cared_prev {
                     pet.care_streak_days = pet.care_streak_days.saturating_add(1);
+                    if journal::is_streak_milestone(pet.care_streak_days) {
+                        journal::record(&mut pet.journal, today_ymd, JournalKind::CareStreak, pet.care_streak_days);
+                    }
                 } else if gap > 1 {
                     pet.care_streak_days = 0;
                     pet.hunger = (pet.hunger - (gap as f64) * 24.0).clamp(5.0, 100.0);
@@ -399,6 +411,17 @@ pub fn sanitize_config(mut cfg: AppConfig) -> AppConfig {
         if pet.name.trim().is_empty() {
             pet.name = "Spider".to_string();
         }
+        pet.personality = Some(match pet.personality {
+            Some(p) => p.clamped(),
+            None => Personality::from_seed(&format!("{}:{}", pet.id, pet.name)),
+        });
+        if pet.journal.is_empty() {
+            let since = pet.last_active_date.clone();
+            journal::record(&mut pet.journal, &since, JournalKind::Met, 0);
+        } else if pet.journal.len() > journal::MAX_JOURNAL_ENTRIES {
+            let excess = pet.journal.len() - journal::MAX_JOURNAL_ENTRIES;
+            pet.journal.drain(..excess);
+        }
     }
     for egg in &mut cfg.eggs {
         egg.incubation = egg.incubation.clamp(0.0, 1.0);
@@ -454,6 +477,11 @@ pub fn apply_care_action(
         pet.daily = DailyCareState::fresh(today_ymd);
         pet.last_active_date = today_ymd.to_string();
     }
+
+    let level_before = pet.level;
+    let stage_before = pet.stage;
+    let tier_before = journal::trust_tier_index(pet.trust);
+    let bugs_before = pet.bugs_eaten;
 
     let mut earned_xp = 0u32;
     match kind {
@@ -519,10 +547,45 @@ pub fn apply_care_action(
         }
     }
 
+    let upbringing = match kind {
+        CareActionKind::Feed => Some(Upbringing::Fed),
+        CareActionKind::Pet | CareActionKind::Greet => Some(Upbringing::Petted),
+        CareActionKind::Play => Some(Upbringing::Played),
+        CareActionKind::Scare => Some(Upbringing::Scared),
+    };
+    if let Some(event) = upbringing {
+        let mut traits = pet.personality.unwrap_or(Personality::NEUTRAL);
+        personality::nudge(&mut traits, event);
+        pet.personality = Some(traits);
+    }
+
+    if bugs_before == 0 && pet.bugs_eaten > 0 {
+        journal::record(&mut pet.journal, today_ymd, JournalKind::FirstMeal, 0);
+    }
+    if pet.level > level_before {
+        journal::record(&mut pet.journal, today_ymd, JournalKind::LevelUp, pet.level);
+    }
+    if pet.stage != stage_before {
+        journal::record(&mut pet.journal, today_ymd, JournalKind::StageReached, stage_index(pet.stage));
+    }
+    let tier_after = journal::trust_tier_index(pet.trust);
+    if tier_after > tier_before {
+        journal::record(&mut pet.journal, today_ymd, JournalKind::TrustTier, tier_after);
+    }
+
     recompute_mood(pet);
     CareStepResult {
         molted,
         unlocked_daily_growth,
+    }
+}
+
+fn stage_index(stage: LifeStage) -> u32 {
+    match stage {
+        LifeStage::Spiderling => 0,
+        LifeStage::Juvenile => 1,
+        LifeStage::Adult => 2,
+        LifeStage::Matriarch => 3,
     }
 }
 
@@ -564,6 +627,7 @@ pub fn lay_egg_sac(
     let mother = &mut cfg.pets[idx];
     mother.energy = (mother.energy - 18.0).clamp(20.0, 100.0);
     mother.affection = (mother.affection + 8.0).clamp(0.0, 100.0);
+    journal::record(&mut mother.journal, today_ymd, JournalKind::EggLaid, 0);
     recompute_mood(mother);
 
     let egg = EggSacRecord {
@@ -622,14 +686,25 @@ pub fn hatch_egg_sac(
         return Err("Tuxum xaltasi hali 100% yetilmagan.".to_string());
     }
     let egg = cfg.eggs.remove(pos);
+    let mother_traits = cfg
+        .pets
+        .iter()
+        .find(|p| p.id == egg.mother_pet_id)
+        .and_then(|p| p.personality)
+        .unwrap_or(Personality::NEUTRAL);
     let default_child = format!("{} II", egg.mother_name);
     let final_name = child_name
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or(default_child);
 
+    let child_id = format!("pet-{}-g{}", cfg.pets.len() + 1, egg.generation);
+    let mut child_journal = Vec::new();
+    journal::record(&mut child_journal, today_ymd, JournalKind::Hatched, egg.generation);
     let child = PetProfile {
-        id: format!("pet-{}-g{}", cfg.pets.len() + 1, egg.generation),
+        personality: Some(Personality::inherit(&mother_traits, &format!("{}:{}", child_id, egg.id))),
+        journal: child_journal,
+        id: child_id,
         name: final_name,
         species: egg.species,
         scale: 0.68,
@@ -663,6 +738,60 @@ mod tests {
         let mut p = std::env::temp_dir();
         p.push(format!("desk_spider_test_{}_{}.json", std::process::id(), name));
         p
+    }
+
+    #[test]
+    fn sanitize_gives_legacy_pets_a_stable_personality_and_first_diary_line() {
+        let mut cfg = AppConfig::default();
+        cfg.pets[0].personality = None;
+        cfg.pets[0].journal.clear();
+        let once = sanitize_config(cfg);
+        let twice = sanitize_config(once.clone());
+        let pet = &once.pets[0];
+        assert!(pet.personality.is_some());
+        assert_eq!(pet.personality, twice.pets[0].personality);
+        assert_eq!(pet.journal.len(), 1);
+        assert_eq!(pet.journal[0].kind, JournalKind::Met);
+        assert_eq!(twice.pets[0].journal.len(), 1);
+    }
+
+    #[test]
+    fn care_milestones_are_written_to_the_diary() {
+        let today = "2026-12-07";
+        let mut pet = PetProfile::default();
+        pet.daily = DailyCareState::fresh(today);
+        pet.trust = 38.0;
+        pet.xp = 4; // one more XP levels up (threshold = level * 5 = 5)
+
+        apply_care_action(&mut pet, CareActionKind::Feed, 2, today, true);
+        let kinds: Vec<JournalKind> = pet.journal.iter().map(|e| e.kind).collect();
+        assert!(kinds.contains(&JournalKind::FirstMeal));
+        assert!(kinds.contains(&JournalKind::LevelUp));
+        assert!(kinds.contains(&JournalKind::TrustTier)); // 38 + 2.5 crosses into tier 2
+        let tier = pet.journal.iter().find(|e| e.kind == JournalKind::TrustTier).unwrap();
+        assert_eq!(tier.value, 2);
+
+        // A second meal is not "first" again
+        let before = pet.journal.len();
+        apply_care_action(&mut pet, CareActionKind::Feed, 0, today, true);
+        assert!(pet.journal[before..].iter().all(|e| e.kind != JournalKind::FirstMeal));
+    }
+
+    #[test]
+    fn hatchling_inherits_from_its_mother_and_starts_its_own_diary() {
+        let today = "2026-12-07";
+        let mut cfg = AppConfig::default();
+        cfg.sandbox_growth = true;
+        cfg.pets[0].personality = Some(Personality { boldness: 0.95, ..Personality::NEUTRAL });
+        let mother_id = cfg.pets[0].id.clone();
+        let egg = lay_egg_sac(&mut cfg, &mother_id, 0.5, 0.5, today).expect("egg");
+        assert!(cfg.pets[0].journal.iter().any(|e| e.kind == JournalKind::EggLaid));
+
+        let child = hatch_egg_sac(&mut cfg, &egg.id, None, today).expect("hatch");
+        let traits = child.personality.expect("child traits");
+        assert!(traits.boldness > 0.5, "inherits the mother's boldness");
+        assert_eq!(child.journal[0].kind, JournalKind::Hatched);
+        assert_eq!(child.journal[0].value, child.generation);
     }
 
     #[test]

@@ -11,6 +11,7 @@ import type {
   SpiderSpeciesId,
 } from '../shared/types';
 import { TRUST_TIER_LABELS, trustTier } from '../shared/trust';
+import { renderLifeStory } from './lifeStory';
 import { PreviewStudio } from './preview3d';
 
 const appEl = document.getElementById('app')!;
@@ -190,6 +191,12 @@ function render(): void {
           </div>
 
           <div class="card">
+            <h3 class="section-title">Xarakter va Kundalik</h3>
+            <div id="trait-chips" class="stage-strip"></div>
+            <ul id="diary-list" class="diary-list"></ul>
+          </div>
+
+          <div class="card">
             <h3 class="section-title">Tuxum Xaltalari va Nasl</h3>
             <div id="eggs-panel"></div>
           </div>
@@ -293,6 +300,13 @@ function render(): void {
   document.getElementById('stat-bugs')!.textContent = String(pet.bugsEaten);
   document.getElementById('stat-molts')!.textContent = `${pet.moltsCount} / ${pet.ageDays}k`;
   document.getElementById('pet-count')!.textContent = String(config.pets.length);
+
+  renderLifeStory(
+    document.getElementById('trait-chips')!,
+    document.getElementById('diary-list')!,
+    pet.personality ?? null,
+    pet.journal ?? [],
+  );
 
   studio?.setPet(pet);
 
@@ -616,6 +630,8 @@ function wireStaticEvents(): void {
         grewToday: false,
         greetedToday: false,
       },
+      personality: null,
+      journal: [],
     });
     selectedPetId = id;
     queueSave({ ...config });

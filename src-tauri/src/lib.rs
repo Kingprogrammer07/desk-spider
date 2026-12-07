@@ -1,4 +1,6 @@
+pub mod journal;
 pub mod overlay;
+pub mod personality;
 pub mod screen_watch;
 pub mod settings;
 pub mod tray;

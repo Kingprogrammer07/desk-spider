@@ -34,6 +34,32 @@ export interface EggSacRecord {
   laidDate: string;
 }
 
+/** Mirrors src-tauri/src/personality.rs. Each trait is in [0.05, 0.95]; 0.5 is neutral. */
+export interface Personality {
+  boldness: number;
+  curiosity: number;
+  appetite: number;
+  playfulness: number;
+  laziness: number;
+}
+
+/** Mirrors src-tauri/src/journal.rs `JournalKind` (snake_case). */
+export type JournalKind =
+  | 'met'
+  | 'hatched'
+  | 'first_meal'
+  | 'level_up'
+  | 'stage_reached'
+  | 'trust_tier'
+  | 'egg_laid'
+  | 'care_streak';
+
+export interface JournalEntry {
+  dateYmd: string;
+  kind: JournalKind;
+  value: number;
+}
+
 export interface PetProfile {
   id: string;
   name: string;
@@ -56,6 +82,9 @@ export interface PetProfile {
   careStreakDays: number;
   lastActiveDate: string;
   daily: DailyCareState;
+  /** null only before the backend's first sanitize; filled from id + name afterwards. */
+  personality: Personality | null;
+  journal: JournalEntry[];
 }
 
 export interface AppConfig {

@@ -3,6 +3,7 @@ import type {
   CareActionKind,
   EggSacRecord,
   InteractiveMode,
+  Personality,
   PetProfile,
   ScreenFlash,
   SpeciesSpec,
@@ -95,6 +96,19 @@ function isWeavingHour(hour: number): boolean {
   return hour >= 18 || hour < 7;
 }
 
+const NEUTRAL_PERSONALITY: Personality = {
+  boldness: 0.5,
+  curiosity: 0.5,
+  appetite: 0.5,
+  playfulness: 0.5,
+  laziness: 0.5,
+};
+
+/** Maps a trait in [0, 1] to a multiplier around 1 (0.5 -> 1, 0 -> 1 - spread, 1 -> 1 + spread). */
+function traitScale(trait: number, spread: number): number {
+  return 1 + (trait - 0.5) * 2 * spread;
+}
+
 function normalizeAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
@@ -181,6 +195,11 @@ export class SpiderBrain {
     this.pickRandomWanderTarget(1600, 900);
   }
 
+  /** Character traits from the backend; neutral until the first sanitize fills them. */
+  private get traits(): Personality {
+    return this.pet.personality ?? NEUTRAL_PERSONALITY;
+  }
+
   private rand(): number {
     this.rngState = (this.rngState * 1664525 + 1013904223) >>> 0;
     return this.rngState / 0xffffffff;
@@ -243,7 +262,7 @@ export class SpiderBrain {
     // Riding the cursor already is the closest contact; a hover stroke must not knock it off.
     if (this.petCooldownSec > 0 || this.state === 'RIDE_CURSOR') return;
     this.petCooldownSec = 1.6;
-    this.transitionTo('HAPPY_DANCE', 2.4);
+    this.transitionTo('HAPPY_DANCE', 2.4 * traitScale(this.traits.playfulness, 0.4));
     callbacks.onAffectionMotes?.(this.pos.x, this.pos.y, '#fbbf24');
     callbacks.onCareAction?.(this.pet.id, 'pet', this.pos.x, this.pos.y);
   }
@@ -370,7 +389,7 @@ export class SpiderBrain {
   ): void {
     const safeDt = Math.min(0.033, Math.max(0.001, dt));
     this.timeSec += safeDt;
-    this.fullness = Math.max(0.05, this.fullness - safeDt * 0.012);
+    this.fullness = Math.max(0.05, this.fullness - safeDt * 0.012 * traitScale(this.traits.appetite, 0.4));
     this.stateTimer -= safeDt;
     if (this.petCooldownSec > 0) this.petCooldownSec = Math.max(0, this.petCooldownSec - safeDt);
     if (this.fleeCooldownSec > 0) this.fleeCooldownSec = Math.max(0, this.fleeCooldownSec - safeDt);
@@ -522,7 +541,8 @@ export class SpiderBrain {
           bestPrey = p;
         }
       }
-      if (bestPrey && (bestPrey.trapped || this.rand() < 0.25 * (0.4 + config.aggression))) {
+      const huntChance = 0.25 * (0.4 + config.aggression) * traitScale(this.traits.appetite, 0.5);
+      if (bestPrey && (bestPrey.trapped || this.rand() < huntChance)) {
         this.targetPreyId = bestPrey.id;
         this.transitionTo('HUNT_PREY', 6.5);
       }
@@ -581,7 +601,7 @@ export class SpiderBrain {
         const desiredSpeed =
           this.state === 'FLEE'
             ? this.spec.runSpeed * 1.15
-            : this.spec.walkSpeed * this.pet.scale;
+            : this.spec.walkSpeed * this.pet.scale * traitScale(this.traits.laziness, -0.15);
         this.pos.z += (0 - this.pos.z) * 0.2;
         this.steerToward(this.targetPos.x, this.targetPos.y, desiredSpeed, safeDt);
         const rem = Math.hypot(this.targetPos.x - this.pos.x, this.targetPos.y - this.pos.y);
@@ -917,7 +937,7 @@ export class SpiderBrain {
 
       case 'COMPANION_PERCH': {
         // Perch just outside this spider's flee radius so sitting nearby never reads as a threat
-        const perchDist = cursorFleeRadius(this.pet.trust ?? 28) + 32;
+        const perchDist = cursorFleeRadius(this.pet.trust ?? 28, this.traits.boldness) + 32;
         const offsetX = (this.pos.x < cursor.x ? -1 : 1) * perchDist * 0.86;
         const offsetY = (this.pos.y < cursor.y ? -1 : 1) * perchDist * 0.51;
         const goalX = mode === 'pet' ? cursor.x : Math.max(48, Math.min(world.screenW - 48, cursor.x + offsetX));
@@ -1066,7 +1086,7 @@ export class SpiderBrain {
     dt: number,
     callbacks: SpiderCallbacks,
   ): boolean {
-    if (!isCursorThreatening(distToCursor, cursorSpeed, this.pet.trust ?? 28)) {
+    if (!isCursorThreatening(distToCursor, cursorSpeed, this.pet.trust ?? 28, this.traits.boldness)) {
       this.cursorThreatSec = 0;
       return false;
     }
@@ -1258,8 +1278,15 @@ export class SpiderBrain {
     }
 
     // Curious spiders watch the cursor from where they are instead of approaching it
-    if (distCursor < 380 && r < 0.65 + config.aggression * 0.2) {
-      this.transitionTo('IDLE_BREATHE', 1.5 + this.rand() * 1.5);
+    if (distCursor < 380 && r < 0.45 + this.traits.curiosity * 0.4 + config.aggression * 0.2) {
+      this.transitionTo('IDLE_BREATHE', (1.5 + this.rand() * 1.5) * traitScale(this.traits.laziness, 0.4));
+      return;
+    }
+
+    // Playful spiders sometimes burst into a short sprint for no reason at all ("zoomies")
+    if (r > 0.95 && this.rand() < (this.traits.playfulness - 0.4) * 1.5) {
+      this.pickRandomWanderTarget(world.screenW, world.screenH);
+      this.transitionTo('FLEE', 1.0);
       return;
     }
 
@@ -1269,7 +1296,7 @@ export class SpiderBrain {
     }
 
     if (r > 0.72) {
-      this.transitionTo('IDLE_BREATHE', 1.5 + this.rand() * 2.0);
+      this.transitionTo('IDLE_BREATHE', (1.5 + this.rand() * 2.0) * traitScale(this.traits.laziness, 0.5));
       return;
     }
 
