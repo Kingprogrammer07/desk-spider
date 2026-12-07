@@ -26,6 +26,7 @@ function defaultConfig(): AppConfig {
     audioVolume: 0.75,
     autostart: false,
     aggression: 0.7,
+    focusMode: true,
   };
 }
 
@@ -464,6 +465,40 @@ describe('Biological Spider AI State Machine', () => {
     expect(brain.hasIntactOwnWeb(webs)).toBe(true);
     expect(brain.triggerWeaveWeb(world, webs)).toBe(false);
     expect(webs.webs).toHaveLength(1);
+    rig.dispose();
+  });
+
+  it('welcomes the user back after a long break', () => {
+    const spec = getSpeciesSpec('jumping');
+    const rig = new SpiderRig(spec, { x: 500, y: 500, z: 0 }, 0);
+    const brain = new SpiderBrain({ ...defaultPet(), trust: 50 }, spec, rig, { x: 500, y: 500, z: 0 }, 2);
+    brain.transitionTo('IDLE_BREATHE', 30);
+    brain.setUserActivity(0, 600);
+    expect(brain.state).toBe('IDLE_BREATHE');
+    brain.setUserActivity(0, 0);
+    expect(brain.state).toBe('MORNING_GREET');
+    rig.dispose();
+  });
+
+  it('settles at the screen edge while the user is focused instead of wandering the middle', () => {
+    const spec = getSpeciesSpec('wolf');
+    const rig = new SpiderRig(spec, { x: 850, y: 480, z: 0 }, 0);
+    const brain = new SpiderBrain({ ...defaultPet(), stage: 'spiderling' }, spec, rig, { x: 850, y: 480, z: 0 }, 12);
+    brain.hourOfDay = () => 14;
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const config = { ...defaultConfig(), windowClimbing: false, windowPeeking: false };
+    let nearEdgeFrames = 0;
+    const frames = 3000;
+    for (let i = 0; i < frames; i++) {
+      brain.setUserActivity(1, 0);
+      brain.update(0.03, world, webs, { x: 100, y: 100, vx: 0, vy: 0 }, 0, null, [], config, 'passive');
+      const edgeDist = Math.min(brain.pos.x, 1707 - brain.pos.x, brain.pos.y, 960 - brain.pos.y);
+      if (i > 600 && edgeDist < 120) nearEdgeFrames++;
+    }
+    // After it has had time to get there, it spends most of the time by the edge
+    expect(nearEdgeFrames / (frames - 600)).toBeGreaterThan(0.6);
     rig.dispose();
   });
 });

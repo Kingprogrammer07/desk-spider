@@ -132,6 +132,9 @@ fn default_trust() -> f64 {
 fn default_energy() -> f64 {
     88.0
 }
+fn default_true() -> bool {
+    true
+}
 fn default_one_u32() -> u32 {
     1
 }
@@ -205,6 +208,9 @@ pub struct AppConfig {
     pub audio_volume: f64,
     pub autostart: bool,
     pub aggression: f64,
+    /// Spiders keep out of the way while the user types/clicks intensively.
+    #[serde(default = "default_true")]
+    pub focus_mode: bool,
 }
 
 impl Default for PetProfile {
@@ -259,6 +265,7 @@ impl Default for AppConfig {
             audio_volume: 0.75,
             autostart: false,
             aggression: 0.65,
+            focus_mode: true,
         }
     }
 }
@@ -792,6 +799,14 @@ mod tests {
         assert!(traits.boldness > 0.5, "inherits the mother's boldness");
         assert_eq!(child.journal[0].kind, JournalKind::Hatched);
         assert_eq!(child.journal[0].value, child.generation);
+    }
+
+    #[test]
+    fn configs_without_focus_mode_default_it_on() {
+        let mut value = serde_json::to_value(AppConfig::default()).unwrap();
+        value.as_object_mut().unwrap().remove("focusMode");
+        let parsed: AppConfig = serde_json::from_value(value).expect("legacy config parses");
+        assert!(parsed.focus_mode);
     }
 
     #[test]

@@ -106,6 +106,8 @@ export interface AppConfig {
   audioVolume: number;
   autostart: boolean;
   aggression: number;
+  /** Spiders keep out of the way while the user types/clicks intensively. */
+  focusMode: boolean;
 }
 
 export interface DesktopWindow {

@@ -14,6 +14,7 @@ import {
   cursorFleeRadius,
   isCursorThreatening,
 } from './cursorInteraction';
+import { type Activity, pickActivity, scoreActivities, traitScale } from './activityPlanner';
 import type { Vec3 } from './ikGait';
 import { CALLABLE_TRUST, RIDE_CURSOR_TRUST } from '../shared/trust';
 import type { SpiderRigLike } from './spiderModel';
@@ -91,11 +92,6 @@ interface WeaveTask {
   lastAnchor: Vec3;
 }
 
-/** Orb weavers build mostly at dusk and through the night (local clock). */
-function isWeavingHour(hour: number): boolean {
-  return hour >= 18 || hour < 7;
-}
-
 const NEUTRAL_PERSONALITY: Personality = {
   boldness: 0.5,
   curiosity: 0.5,
@@ -104,9 +100,18 @@ const NEUTRAL_PERSONALITY: Personality = {
   laziness: 0.5,
 };
 
-/** Maps a trait in [0, 1] to a multiplier around 1 (0.5 -> 1, 0 -> 1 - spread, 1 -> 1 + spread). */
-function traitScale(trait: number, spread: number): number {
-  return 1 + (trait - 0.5) * 2 * spread;
+/** Closest point on the screen border, `inset` px inside it. */
+function nearestScreenEdgePoint(pos: Vec3, screenW: number, screenH: number, inset: number): { x: number; y: number } {
+  const x = Math.max(inset, Math.min(screenW - inset, pos.x));
+  const y = Math.max(inset, Math.min(screenH - inset, pos.y));
+  const options = [
+    { d: x, p: { x: inset, y } },
+    { d: screenW - x, p: { x: screenW - inset, y } },
+    { d: y, p: { x, y: inset } },
+    { d: screenH - y, p: { x, y: screenH - inset } },
+  ];
+  options.sort((a, b) => a.d - b.d);
+  return options[0].p;
 }
 
 function normalizeAngle(a: number): number {
@@ -172,6 +177,9 @@ export class SpiderBrain {
   private failedWeaveSites: Array<{ x: number; y: number; untilSec: number }> = [];
   /** Local hour of day; injectable so tests do not depend on the wall clock. */
   hourOfDay: () => number = () => new Date().getHours();
+  /** What the user is doing (fed by the overlay): 0-1 focus and seconds since last input. */
+  private userFocus = 0;
+  private userIdleSec = 0;
 
   private readonly wrapDuration = 2.4;
   private readonly feedDuration = 4.2;
@@ -194,6 +202,32 @@ export class SpiderBrain {
     this.transitionTo('WANDER', 2.2);
     this.pickRandomWanderTarget(1600, 900);
   }
+
+  /**
+   * Called by the overlay every frame. After a long break (>= 5 min idle) a trusting
+   * spider welcomes the user back when activity resumes.
+   */
+  setUserActivity(focus: number, idleSec: number): void {
+    const wasAway = this.userIdleSec >= 300;
+    this.userFocus = Number.isFinite(focus) ? Math.max(0, Math.min(1, focus)) : 0;
+    this.userIdleSec = Number.isFinite(idleSec) ? Math.max(0, idleSec) : 0;
+    if (
+      wasAway &&
+      this.userIdleSec < 2 &&
+      (this.pet.trust ?? 0) >= 24 &&
+      SpiderBrain.WELCOME_STATES.has(this.state)
+    ) {
+      this.transitionTo('MORNING_GREET', 2.8);
+    }
+  }
+
+  private static readonly WELCOME_STATES: ReadonlySet<SpiderState> = new Set<SpiderState>([
+    'IDLE_BREATHE',
+    'WANDER',
+    'GROOM',
+    'CURL_SLEEP',
+    'COMPANION_PERCH',
+  ]);
 
   /** Character traits from the backend; neutral until the first sanitize fills them. */
   private get traits(): Personality {
@@ -580,8 +614,7 @@ export class SpiderBrain {
         this.vel.x = 0;
         this.vel.y = 0;
         if (this.stateTimer <= 0) {
-          this.transitionTo('WANDER', 3.5);
-          this.pickRandomWanderTarget(world.screenW, world.screenH);
+          this.chooseNextActivity(world, webs, cursor, config, eggs);
         }
         break;
       }
@@ -1204,103 +1237,108 @@ export class SpiderBrain {
     config: AppConfig,
     eggs: EggSacRecord[] = [],
   ): void {
-    const r = this.rand();
-    const distCursor = Math.hypot(cursor.x - this.pos.x, cursor.y - this.pos.y);
-    const stage = this.pet.stage ?? 'adult';
-    const hunger = this.pet.hunger ?? 75;
-    const affection = this.pet.affection ?? 50;
-    const trust = this.pet.trust ?? 40;
-
-    // Gentle sleepy curl when hungry or lonely
-    if ((hunger < 28 || affection < 25) && r < 0.45) {
-      this.transitionTo('CURL_SLEEP', 4.5);
-      return;
-    }
-
-    // Mother instinctively checks & guards her egg sac frequently
-    if (eggs.some((e) => e.motherPetId === this.pet.id) && r < 0.34) {
-      this.activeEggId = eggs.find((e) => e.motherPetId === this.pet.id)?.id ?? null;
-      this.transitionTo('GUARD_EGG', 5.0);
-      return;
-    }
-
-    // Bonded spider comes to sit affectionately near your active cursor
-    if (trust >= 45 && distCursor < 560 && r >= 0.18 && r < 0.36) {
-      this.transitionTo('COMPANION_PERCH', 4.5 + this.rand() * 2.5);
-      return;
-    }
-
-    if (config.windowClimbing && r < 0.24) {
-      const ledge = world.findNearestLedge(this.pos.x, this.pos.y, 380);
-      if (ledge) {
-        this.activeLedge = ledge;
-        const w = world.getWindowById(ledge.windowId);
-        if (w) this.lastWindowSnapshot = { id: w.id, x: w.left, y: w.top };
-        this.targetPos = { x: ledge.x1, y: ledge.y1, z: 2.5 };
-        this.transitionTo('CLIMB_WINDOW', 5.0 + this.rand() * 4.0);
-        return;
-      }
-    }
-
-    if (config.windowPeeking && r >= 0.24 && r < 0.4) {
-      const peek = world.findPeekSpot(this.pos.x, this.pos.y, 400);
-      if (peek) {
-        this.activePeek = peek;
-        this.transitionTo('PEEK_BEHIND', 3.6);
-        return;
-      }
-    }
-
     const ownWeb = this.hasIntactOwnWeb(webs) ? webs.webs.find((w) => w.id === this.ownWebId) : undefined;
-    if (ownWeb) {
-      // Sit-and-wait predator: return to the hub of its own web and mostly stay there.
-      const hub = ownWeb.nodes[ownWeb.hubIndex];
-      const toHub = Math.hypot(hub.x - this.pos.x, hub.y - this.pos.y);
-      if (toHub > 30 && r < 0.35 * this.spec.webAffinity + 0.1) {
-        this.targetPos = { x: hub.x, y: hub.y, z: 0 };
-        this.transitionTo('WANDER', 8.0);
+    const hub = ownWeb ? ownWeb.nodes[ownWeb.hubIndex] : undefined;
+    const ledge = config.windowClimbing ? world.findNearestLedge(this.pos.x, this.pos.y, 380) : null;
+    const peek = config.windowPeeking ? world.findPeekSpot(this.pos.x, this.pos.y, 400) : null;
+    const egg = eggs.find((e) => e.motherPetId === this.pet.id);
+    const webCap = Math.max(1, Math.round(config.webDensity * 4));
+
+    const scored = scoreActivities({
+      stage: this.pet.stage ?? 'adult',
+      hunger: this.pet.hunger ?? 75,
+      affection: this.pet.affection ?? 50,
+      trust: this.pet.trust ?? 40,
+      energy: this.pet.energy ?? 80,
+      traits: this.traits,
+      webAffinity: this.spec.webAffinity,
+      hour: this.hourOfDay(),
+      userFocus: this.userFocus,
+      userIdleSec: this.userIdleSec,
+      distToCursor: Math.hypot(cursor.x - this.pos.x, cursor.y - this.pos.y),
+      hasEggToGuard: !!egg,
+      ledgeNearby: !!ledge,
+      peekSpotNearby: !!peek,
+      canWeave:
+        (this.pet.stage ?? 'adult') !== 'spiderling' && config.webWeaving && !ownWeb && webs.webs.length < webCap,
+      distToOwnHub: hub ? Math.hypot(hub.x - this.pos.x, hub.y - this.pos.y) : null,
+      peckish: 1 - this.fullness,
+    });
+    const activity: Activity = pickActivity(scored, () => this.rand());
+    const laziness = this.traits.laziness;
+
+    switch (activity) {
+      case 'sleep':
+        this.transitionTo('CURL_SLEEP', 4.5 * traitScale(laziness, 0.4));
         return;
-      }
-      if (toHub <= 30 && this.rand() < 0.45 + this.spec.webAffinity * 0.4) {
+      case 'guard_egg':
+        this.activeEggId = egg?.id ?? null;
+        this.transitionTo('GUARD_EGG', 5.0);
+        return;
+      case 'perch_by_user':
+        this.transitionTo('COMPANION_PERCH', 4.5 + this.rand() * 2.5);
+        return;
+      case 'climb_window':
+        if (ledge) {
+          this.activeLedge = ledge;
+          const w = world.getWindowById(ledge.windowId);
+          if (w) this.lastWindowSnapshot = { id: w.id, x: w.left, y: w.top };
+          this.targetPos = { x: ledge.x1, y: ledge.y1, z: 2.5 };
+          this.transitionTo('CLIMB_WINDOW', 5.0 + this.rand() * 4.0);
+          return;
+        }
+        break;
+      case 'peek_behind':
+        if (peek) {
+          this.activePeek = peek;
+          this.transitionTo('PEEK_BEHIND', 3.6);
+          return;
+        }
+        break;
+      case 'weave_web':
+        if (this.triggerWeaveWeb(world, webs)) return;
+        break;
+      case 'go_to_web':
+        if (hub) {
+          this.targetPos = { x: hub.x, y: hub.y, z: 0 };
+          this.transitionTo('WANDER', 8.0);
+          return;
+        }
+        break;
+      case 'wait_at_hub':
         this.transitionTo('IDLE_BREATHE', 3.0 + this.rand() * 3.0);
         return;
-      }
-    }
-
-    // Juvenile and above spin a web only when they have none, mostly at dusk/night and when hungry
-    if (stage !== 'spiderling' && config.webWeaving && !ownWeb && webs.webs.length < Math.max(1, Math.round(config.webDensity * 4))) {
-      const hungerDrive = 1.3 - this.fullness;
-      const timeDrive = isWeavingHour(this.hourOfDay()) ? 1.5 : 0.6;
-      const weaveChance = Math.min(0.32, this.spec.webAffinity * 0.35 * hungerDrive * timeDrive);
-      if (r >= 0.4 && r < 0.4 + weaveChance && this.triggerWeaveWeb(world, webs)) {
+      case 'watch_user':
+        // Curious spiders watch the cursor from where they are instead of approaching it
+        this.transitionTo('IDLE_BREATHE', (1.5 + this.rand() * 1.5) * traitScale(laziness, 0.4));
+        return;
+      case 'zoomies':
+        // Playful spiders sometimes burst into a short sprint for no reason at all
+        this.pickRandomWanderTarget(world.screenW, world.screenH);
+        this.transitionTo('FLEE', 1.0);
+        return;
+      case 'groom':
+        this.transitionTo('GROOM', 1.8 + this.rand() * 1.4);
+        return;
+      case 'rest':
+        this.transitionTo('IDLE_BREATHE', (1.5 + this.rand() * 2.0) * traitScale(laziness, 0.5) * (1 + this.userFocus));
+        return;
+      case 'retreat_to_edge': {
+        const edge = nearestScreenEdgePoint(this.pos, world.screenW, world.screenH, 40);
+        if (Math.hypot(edge.x - this.pos.x, edge.y - this.pos.y) > 30) {
+          this.targetPos = { x: edge.x, y: edge.y, z: 0 };
+          this.transitionTo('WANDER', 8.0);
+        } else {
+          this.transitionTo('IDLE_BREATHE', 4.0 + this.rand() * 4.0);
+        }
         return;
       }
-    }
-
-    // Curious spiders watch the cursor from where they are instead of approaching it
-    if (distCursor < 380 && r < 0.45 + this.traits.curiosity * 0.4 + config.aggression * 0.2) {
-      this.transitionTo('IDLE_BREATHE', (1.5 + this.rand() * 1.5) * traitScale(this.traits.laziness, 0.4));
-      return;
-    }
-
-    // Playful spiders sometimes burst into a short sprint for no reason at all ("zoomies")
-    if (r > 0.95 && this.rand() < (this.traits.playfulness - 0.4) * 1.5) {
-      this.pickRandomWanderTarget(world.screenW, world.screenH);
-      this.transitionTo('FLEE', 1.0);
-      return;
-    }
-
-    if (r > 0.86) {
-      this.transitionTo('GROOM', 1.8 + this.rand() * 1.4);
-      return;
-    }
-
-    if (r > 0.72) {
-      this.transitionTo('IDLE_BREATHE', (1.5 + this.rand() * 2.0) * traitScale(this.traits.laziness, 0.5));
-      return;
+      case 'wander':
+        break;
     }
 
     this.pickRandomWanderTarget(world.screenW, world.screenH);
     this.transitionTo('WANDER', 3.5 + this.rand() * 3.5);
   }
+
 }

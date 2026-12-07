@@ -510,6 +510,12 @@ function renderToggles(): void {
       desc: 'Barcha ulangan ekranlarni yagona hudud sifatida ishlatadi',
     },
     {
+      key: 'focusMode',
+      title: 'Fokus rejimi',
+      desc: 'Siz faol yozayotganingizda o‘rgimchaklar chetga chiqib, tinch o‘tiradi',
+      badge: 'Matn yozilmaydi',
+    },
+    {
       key: 'audioMuted',
       title: 'Mikro-ASMR tovushlarni o‘chirish (Mute)',
       desc: 'Qadam va to‘r tebranish tovushlarini butunlay o‘chiradi',

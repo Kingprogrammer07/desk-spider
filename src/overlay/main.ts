@@ -25,6 +25,7 @@ import {
   pickTooltipTarget,
 } from '../engine/cursorInteraction';
 import { PetTooltip } from './petTooltip';
+import { UserActivityTracker } from '../engine/userActivity';
 import { logWarn } from '../shared/log';
 import { SilkDraglinePool, WebSystem } from '../engine/webPhysics';
 import { WindowWorld } from '../engine/windowWorld';
@@ -39,6 +40,7 @@ const swipeTracker = new CursorSwipeTracker();
 let tooltipPetId: string | null = null;
 const tooltipCandidates: Array<{ id: string; x: number; y: number; brain: SpiderBrain }> = [];
 let lastSilkSnapMs = 0;
+const userActivity = new UserActivityTracker();
 
 /** Minimum gap between rewarded/penalised relationship events per spider, so none can be farmed. */
 const CARE_EVENT_COOLDOWN_MS: Record<'call' | 'ride' | 'scare', number> = {
@@ -180,6 +182,7 @@ let config: AppConfig = {
   audioVolume: 0.75,
   autostart: false,
   aggression: 0.65,
+  focusMode: true,
 };
 
 let interactiveMode: InteractiveMode = 'passive';
@@ -572,6 +575,8 @@ async function init(): Promise<void> {
       );
 
       const activePeekIds = new Set<number>();
+      userActivity.update(dt, latestSnap.inputImpulse, Math.hypot(cursorWorld.vx, cursorWorld.vy));
+      const focus = config.focusMode ? userActivity.focus : 0;
 
       for (const [petId, entry] of brains.entries()) {
         // Gentle passive cursor stroke detection when moving slowly over a spider
@@ -599,6 +604,7 @@ async function init(): Promise<void> {
           }
         }
 
+        entry.brain.setUserActivity(focus, userActivity.idleSec);
         entry.brain.update(
           dt,
           world,
