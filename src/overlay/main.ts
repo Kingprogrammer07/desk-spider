@@ -296,6 +296,8 @@ let config: AppConfig = {
   focusMode: true,
   language: 'uz',
   speechBubbles: true,
+  aiProvider: 'gemini',
+  aiModel: '',
 };
 
 let interactiveMode: InteractiveMode = 'passive';
@@ -562,6 +564,14 @@ async function init(): Promise<void> {
     if (config.vibrationReaction && latestSnap.inputImpulse > 0.25) {
       webs.applyGlobalImpulse(latestSnap.inputImpulse * 0.4);
     }
+  });
+
+  // A chat reply from the Terrarium's AI card: the user asked for it, so it is shown even
+  // when chatter bubbles are off. The backend already shortened it to bubble size.
+  await listen<{ petId: string; text: string }>('pet-say', (ev) => {
+    const { petId, text } = ev.payload ?? {};
+    if (typeof petId !== 'string' || typeof text !== 'string' || !text.trim()) return;
+    showBubbleText(petId, text.slice(0, 200), performance.now());
   });
 
   await listen<[string, string]>('overlay-action', (ev) => {

@@ -116,7 +116,14 @@ export interface AppConfig {
   language: Lang;
   /** Spiders "say" short lines in bubbles (with chatter blips). */
   speechBubbles: boolean;
+  /** Service for the optional AI chat; its key is kept encrypted by the backend. */
+  aiProvider: AiProvider;
+  /** Model id override for the AI chat; empty means the provider's default. */
+  aiModel: string;
 }
+
+/** Mirrors `AiProvider` in src-tauri/src/ai/mod.rs. */
+export type AiProvider = 'gemini' | 'openai' | 'anthropic';
 
 export interface DesktopWindow {
   id: number;

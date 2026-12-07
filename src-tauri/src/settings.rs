@@ -1,3 +1,4 @@
+use crate::ai::AiProvider;
 use crate::i18n::Language;
 use crate::journal::{self, JournalEntry, JournalKind};
 use crate::personality::{self, Personality, Upbringing};
@@ -221,6 +222,12 @@ pub struct AppConfig {
     /// Spiders "say" short lines in bubbles (with chatter blips).
     #[serde(default = "default_true")]
     pub speech_bubbles: bool,
+    /// Service for the optional AI chat (its key is stored apart, encrypted; see ai::keystore).
+    #[serde(default)]
+    pub ai_provider: AiProvider,
+    /// Model id override for the AI chat; empty means the provider's default.
+    #[serde(default)]
+    pub ai_model: String,
 }
 
 impl Default for PetProfile {
@@ -279,6 +286,8 @@ impl Default for AppConfig {
             focus_mode: true,
             language: Language::Uz,
             speech_bubbles: true,
+            ai_provider: AiProvider::default(),
+            ai_model: String::new(),
         }
     }
 }
@@ -420,6 +429,10 @@ pub const MAX_PET_NAME_CHARS: usize = 40;
 
 pub fn sanitize_config(mut cfg: AppConfig) -> AppConfig {
     let today = current_local_ymd();
+    cfg.ai_model = cfg.ai_model.trim().to_string();
+    if !cfg.ai_model.is_empty() && !crate::ai::is_valid_model(&cfg.ai_model) {
+        cfg.ai_model.clear();
+    }
     if cfg.pets.is_empty() {
         cfg.pets.push(PetProfile::default());
     }

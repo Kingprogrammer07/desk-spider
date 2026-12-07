@@ -30,6 +30,8 @@ function defaultConfig(): AppConfig {
     focusMode: true,
     language: 'uz',
     speechBubbles: true,
+    aiProvider: 'gemini',
+    aiModel: '',
   };
 }
 

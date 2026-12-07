@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod album;
 pub mod i18n;
 pub mod journal;
@@ -498,6 +499,7 @@ pub fn run() {
             last_scare: Mutex::new(std::collections::HashMap::new()),
         })
         .manage(OverlayRuntimeState::default())
+        .manage(ai::commands::AiState::default())
         .invoke_handler(tauri::generate_handler![
             get_config,
             save_config_cmd,
@@ -517,6 +519,10 @@ pub fn run() {
             open_control_panel,
             toggle_overlay_hidden,
             is_overlay_hidden,
+            ai::commands::ai_status,
+            ai::commands::ai_set_key,
+            ai::commands::ai_clear_key,
+            ai::commands::ai_chat,
         ])
         .setup(move |app| {
             let handle = app.handle();

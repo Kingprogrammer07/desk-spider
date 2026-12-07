@@ -11,6 +11,7 @@ import { renderCredits } from './credits';
 import { MAX_SPIDERS } from '../shared/limits';
 import { renderFact, renderSpeciesScience } from './sciencePanel';
 import { assistantCardHtml, renderAssistantState, wireAssistantCard } from './assistantPanel';
+import { aiCardHtml, renderAiCard, wireAiCard } from './aiChatPanel';
 import type { AssistantSnapshot } from '../engine/assistantTimers';
 import { PreviewStudio } from './preview3d';
 
@@ -198,6 +199,11 @@ function render(): void {
           </div>
 
           <div class="card">
+            <h3 class="section-title">${t('section.ai')}</h3>
+            ${aiCardHtml()}
+          </div>
+
+          <div class="card">
             <h3 class="section-title">${t('section.lifeStory')}</h3>
             <div id="trait-chips" class="stage-strip"></div>
             <ul id="diary-list" class="diary-list"></ul>
@@ -281,6 +287,7 @@ function render(): void {
     wireStaticEvents();
     renderCredits(document.getElementById('credits')!);
     wireAssistantCard(() => assistantState);
+    wireAiCard({ getConfig: () => config, getPet: getSelectedPet, saveConfig: queueSave });
     const factEl = document.getElementById('fact-text')!;
     let factIdx = Math.floor(Math.random() * 1000);
     renderFact(factEl, factIdx);
@@ -387,6 +394,7 @@ function render(): void {
 
   document.getElementById('ui-notice')!.textContent = uiNotice;
   renderAssistantState(assistantState);
+  renderAiCard();
   renderEggs();
 
   document.getElementById('btn-hide-overlay')!.textContent = overlayHidden

@@ -8,10 +8,18 @@ Windows 11 uchun ultrayengil, to‘liq oflayn va real-time 3D PBR grafikali desk
 - **Win32 Oynalar Fizikasi:** Ochiq oynalar chekkasida yurish (`DWMWA_EXTENDED_FRAME_BOUNDS`), oyna orqasiga yashirinib mo‘ralash (`Invisible Occluder`), oyna yopilganda ipak arqonda tushish (`RAPPEL`), va to‘liq ekranli o‘yin/videoda avtomatik yashirinish (`SHQueryUserNotificationState`).
 - **Elastik Verlet To‘rlar va Ekosistema:** Oyna va ekran burchaklariga bog‘lanuvchi tebranuvchi to‘rlar, 4 xil hasharot (*Fruit Fly*, *Mosquito*, *Moth*, *Firefly*), ovlash, XP orqali o‘sish va shaffof po‘st tashlash (`Exuvia`).
 - **Mikro-ASMR Audio va Interaktiv Rejimlar:** Web Audio API orqali sintezlangan qadam/to‘r/ov tovushlari, **Lazer O‘yinchoq** va **Qo‘lda Oziqlantirish** rejimlari.
-- **100% Oflayn va Maxfiy:** Internet va akkaunt yo‘q; klaviatura matni yozib olinmaydi (`GetLastInputInfo` faqat vaqt impulsini oladi), ixtiyoriy ekran yorqinligi detektori esa faqat RAM’da hisoblanadi.
+- **Oflayn va Maxfiy:** Akkaunt yo‘q, internet faqat ixtiyoriy AI suhbat yoqilganda ishlatiladi (pastga qarang); klaviatura matni yozib olinmaydi (`GetLastInputInfo` faqat vaqt impulsini oladi), ixtiyoriy ekran yorqinligi detektori esa faqat RAM’da hisoblanadi.
 
 ## Tillar
 Ilova o‘zbek (standart), ingliz va rus tillarida ishlaydi. Tilni Terrarium'dagi „Til“ bo‘limidan almashtirasiz; tray menyusi ham shu tilga o‘tadi. Yangi matn qo‘shilganda uni `src/shared/locales/` dagi uchala lug‘atga yozish shart (testlar tekshiradi).
+
+## AI suhbat (ixtiyoriy)
+Terrarium'dagi „AI suhbat“ kartasida o‘rgimchak bilan o‘zbek, ingliz yoki rus tilida gaplashish mumkin. Buning uchun o‘zingizning API kalitingiz kerak: **Google Gemini** (bepul tarifi bor), **OpenAI** yoki **Anthropic (Claude)**.
+- Kalit Windows DPAPI bilan shifrlanib `%APPDATA%\DeskSpiderPet\ai\` papkasiga yoziladi va hech qachon WebView'ga qaytarilmaydi.
+- Provayderga faqat siz yozgan xabarlar va o‘rgimchakning qisqa „xarakter“ ko‘rsatmasi (ismi, turi, darajasi, til) yuboriladi. Ekran, oynalar va klaviatura yuborilmaydi, suhbat diskka yozilmaydi.
+- Standart modellar: `gemini-3.8-flash`, `gpt-6.2-astra`, `claude-opus-5`; „Qo‘shimcha sozlama“da boshqa model nomini yozish mumkin.
+- Claude uchun server tomonidagi refusal fallback yoqilgan (`fallbacks: "default"`): asosiy model javob berishdan bosh tortsa, so‘rov mos zaxira modelga yo‘naltiriladi.
+- Javobning qisqa nusxasi o‘rgimchak ustida pufakcha bo‘lib ham chiqadi.
 
 ## Qisqa tugmalar
 - `Ctrl+Alt+O` — Terrarium boshqaruv panelini ochish
