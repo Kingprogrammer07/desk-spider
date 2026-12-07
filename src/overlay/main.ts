@@ -1,3 +1,4 @@
+import { ACTIVE_FPS, CALM_FPS, FramePacer, PAUSED_FPS } from '../shared/framePacing';
 import './style.css';
 import * as THREE from 'three';
 import { invoke } from '@tauri-apps/api/core';
@@ -28,6 +29,7 @@ import { PetTooltip } from './petTooltip';
 import { UserActivityTracker } from '../engine/userActivity';
 import { BubbleDirector, type BubbleEvent } from '../engine/bubbleDirector';
 import { FOCUS_THRESHOLD } from '../engine/activityPlanner';
+import { type ShadowCaster, ShadowPatches } from './shadowPatches';
 import { SpeechBubbles } from './speechBubbles';
 import { bubbleText, type BubbleContext } from './bubbleText';
 import { findClashes, type TerritorySpider } from '../engine/territory';
@@ -138,6 +140,44 @@ function showBubbleText(petId: string, text: string, nowMs: number): void {
   audio.playChatterBlips(entry.brain.pos.x / screenW, Math.ceil(words * 1.5), VOICE_HZ[entry.brain.pet.species]);
 }
 
+/** Shadow square side per px of personal-space radius (legs reach ~0.9 r, plus the body). */
+const SPIDER_SHADOW_SPAN = 2.6;
+const INSECT_SHADOW_SIZE = 40;
+const EGG_SAC_SHADOW_SIZE = 44;
+
+/** Everything that casts a desk shadow this frame (see shadowPatches.ts). */
+function shadowCasters(): ShadowCaster[] {
+  const casters: ShadowCaster[] = [];
+  for (const { brain } of brains.values()) {
+    casters.push({ x: brain.pos.x, y: brain.pos.y, z: brain.pos.z, size: brain.personalSpace * SPIDER_SHADOW_SPAN });
+  }
+  for (const bug of insects.bugs) {
+    if (!bug.consumed) casters.push({ x: bug.x, y: bug.y, z: bug.z, size: INSECT_SHADOW_SIZE });
+  }
+  for (const sac of eggSacs.positions()) casters.push({ ...sac, size: EGG_SAC_SHADOW_SIZE });
+  return casters;
+}
+
+/** Spiders closer than this to the cursor get full frame rate (they may react to it). */
+const CALM_CURSOR_DISTANCE = 260;
+/** Faster than this (running, fleeing, pouncing) a spider needs 60 fps to look smooth. */
+const SMOOTH_SPEED = 150;
+
+/**
+ * Whether 30 fps is enough this frame. Every frame redraws and recomposites a canvas the
+ * size of the desktop, which dominates GPU load (often the integrated GPU), so the overlay
+ * drops to CALM_FPS unless something fast is happening: a toy mode, a running spider, or
+ * the cursor near a spider. Walking, grooming, resting and flying insects look the same.
+ */
+function isSceneCalm(cursor: { x: number; y: number }): boolean {
+  if (interactiveMode !== 'passive') return false;
+  for (const { brain } of brains.values()) {
+    if (Math.hypot(brain.vel.x, brain.vel.y) > SMOOTH_SPEED) return false;
+    if (Math.hypot(brain.pos.x - cursor.x, brain.pos.y - cursor.y) < CALM_CURSOR_DISTANCE) return false;
+  }
+  return true;
+}
+
 /** The user is concentrating: typing steadily (focus mode on) or inside a pomodoro work block. */
 function isUserFocused(): boolean {
   return assistant.inFocusBlock || (config.focusMode && userActivity.focus >= FOCUS_THRESHOLD);
@@ -186,9 +226,14 @@ const camera = new THREE.OrthographicCamera(0, screenW, screenH, 0, 1, 1400);
 camera.position.set(0, 0, 700);
 camera.lookAt(0, 0, 0);
 
+// The overlay covers the whole desktop, so its cost is fill rate (often on the integrated
+// GPU). On a HiDPI screen (>= 150 %) the extra pixels already smooth the edges, and 4x MSAA
+// over 3.7 MP would roughly double the GPU work and buffer memory for no visible gain.
+const OVERLAY_MSAA = (window.devicePixelRatio || 1) < 1.5;
+
 const renderer = new THREE.WebGLRenderer({
   alpha: true,
-  antialias: true,
+  antialias: OVERLAY_MSAA,
   powerPreference: 'high-performance',
   premultipliedAlpha: true,
 });
@@ -222,14 +267,8 @@ const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.6);
 rimLight.position.set(-screenW * 0.2, -screenH * 0.1, 240);
 scene.add(rimLight);
 
-const shadowPlaneGeo = new THREE.PlaneGeometry(1, 1);
-const shadowPlaneMat = new THREE.ShadowMaterial({ opacity: 0.34 });
-const shadowPlane = new THREE.Mesh(shadowPlaneGeo, shadowPlaneMat);
-shadowPlane.receiveShadow = true;
-shadowPlane.renderOrder = -5;
-shadowPlane.position.set(screenW * 0.5, screenH * 0.5, 0);
-shadowPlane.scale.set(screenW, screenH, 1);
-scene.add(shadowPlane);
+const shadowPatches = new ShadowPatches(scene, 0.34);
+shadowPatches.setLight(keyLight.position, keyLight.target.position);
 
 // Laser dot mesh for interactive LaserToy mode
 const laserGroup = new THREE.Group();
@@ -325,10 +364,9 @@ function updateViewport(w: number, h: number): void {
   camera.top = screenH;
   camera.updateProjectionMatrix();
   renderer.setSize(screenW, screenH);
-  shadowPlane.position.set(screenW * 0.5, screenH * 0.5, 0);
-  shadowPlane.scale.set(screenW, screenH, 1);
   keyLight.position.set(screenW * 0.62, screenH * 0.85, 680);
   keyLight.target.position.set(screenW * 0.5, screenH * 0.5, 0);
+  shadowPatches.setLight(keyLight.position, keyLight.target.position);
   keyLight.shadow.camera.left = -screenW * 0.65;
   keyLight.shadow.camera.right = screenW * 0.65;
   keyLight.shadow.camera.top = screenH * 0.65;
@@ -640,16 +678,20 @@ async function init(): Promise<void> {
     }
   });
 
-  let prevMs = performance.now();
+  const pacer = new FramePacer();
+  /** Last frame had nothing moving and no cursor near a spider: run at CALM_FPS. */
+  let sceneCalm = false;
   let laserPlayAccumSec = 0;
   let calmHoverAccumSec = 0;
 
   const tick = (nowMs: number) => {
     requestAnimationFrame(tick);
-    const dt = Math.min(0.033, Math.max(0.001, (nowMs - prevMs) / 1000));
-    prevMs = nowMs;
+    const resting = config.paused || (config.hideOnFullscreen && latestSnap.fullscreenActive);
+    const step = pacer.tick(nowMs, resting ? PAUSED_FPS : sceneCalm ? CALM_FPS : ACTIVE_FPS);
+    if (step === null) return;
+    const dt = Math.min(0.033, Math.max(0.001, step));
 
-    if (!config.paused && !(config.hideOnFullscreen && latestSnap.fullscreenActive)) {
+    if (!resting) {
       const cursorWorld = {
         x: latestSnap.cursorX,
         y: screenH - latestSnap.cursorY,
@@ -899,12 +941,15 @@ async function init(): Promise<void> {
           exuvias.splice(i, 1);
         }
       }
+      sceneCalm = isSceneCalm(cursorWorld);
     } else {
       petTooltip.update(null, screenW);
       tooltipPetId = null;
       swipeTracker.reset();
+      sceneCalm = false;
     }
 
+    shadowPatches.update(shadowCasters());
     renderer.render(scene, camera);
   };
 

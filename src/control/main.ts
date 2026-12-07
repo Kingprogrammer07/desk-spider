@@ -53,6 +53,19 @@ function getSelectedPet(): PetProfile {
   return found;
 }
 
+/**
+ * The 3D studio (its own WebGL context, models and shadow map) is created only once the
+ * Terrarium is actually on screen: most of the time the window waits hidden in the tray.
+ */
+function ensureStudio(): void {
+  const stage = document.getElementById('preview-stage');
+  if (studio || document.hidden || !stage) return;
+  studio = new PreviewStudio(stage);
+  if (config) studio.setPet(getSelectedPet());
+}
+
+document.addEventListener('visibilitychange', ensureStudio);
+
 /** Language the static layout was built in; a switch rebuilds it. */
 let renderedLang = '';
 
@@ -283,7 +296,7 @@ function render(): void {
       </div>
     `;
 
-    studio = new PreviewStudio(document.getElementById('preview-stage')!);
+    ensureStudio();
     wireStaticEvents();
     renderCredits(document.getElementById('credits')!);
     wireAssistantCard(() => assistantState);

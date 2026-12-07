@@ -3,6 +3,7 @@ import { getSpeciesSpec } from '../shared/species';
 import type { PetProfile } from '../shared/types';
 import { GlbSpiderRig, loadCachedGlb } from '../engine/glbSpiderRig';
 import type { SpiderRigLike } from '../engine/spiderModel';
+import { CALM_FPS, FramePacer } from '../shared/framePacing';
 
 export class PreviewStudio {
   private readonly renderer: THREE.WebGLRenderer;
@@ -17,6 +18,8 @@ export class PreviewStudio {
   private animId = 0;
   private time = 0;
   private happyBurstUntil = 0;
+  /** A slow turntable: 30 fps looks the same and costs half (or 1/8 on a 240 Hz screen). */
+  private readonly pacer = new FramePacer();
 
   constructor(container: HTMLElement) {
     const w = Math.max(280, container.clientWidth || 360);
@@ -108,7 +111,7 @@ export class PreviewStudio {
     });
     ro.observe(container);
 
-    this.loop();
+    this.loop(performance.now());
     void loadCachedGlb('/models/black_widow.glb');
     void loadCachedGlb('/models/jumping.glb');
     void loadCachedGlb('/models/wolf.glb');
@@ -129,11 +132,17 @@ export class PreviewStudio {
     this.rig?.setGrowthScale(Math.min(1.55, Math.max(0.75, pet.scale)));
   }
 
-  private loop = (): void => {
+  private loop = (nowMs: number): void => {
     this.animId = requestAnimationFrame(this.loop);
-    this.time += 0.016;
+    // The Terrarium is usually hidden in the tray: draw nothing nobody can see.
+    if (document.hidden) return;
+    const step = this.pacer.tick(nowMs, CALM_FPS);
+    if (step === null) return;
+    // Real time, so the turntable spins at the same speed on any refresh rate.
+    const dt = Math.min(0.1, step);
+    this.time += dt;
     if (!this.dragging) {
-      this.yaw += 0.0035;
+      this.yaw += 0.22 * dt;
     }
 
     if (this.rig) {

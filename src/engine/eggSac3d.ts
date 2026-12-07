@@ -35,6 +35,11 @@ export class EggSacSystem {
   private readonly haloGeo = new THREE.RingGeometry(15, 19, 28);
   private readonly moteGeo = new THREE.SphereGeometry(2.1, 6, 5);
 
+  /** Where each egg sac sits (for its desk shadow). */
+  positions(): Array<{ x: number; y: number; z: number }> {
+    return [...this.sacs.values()].map((s) => ({ x: s.group.position.x, y: s.group.position.y, z: s.group.position.z }));
+  }
+
   syncFromConfig(eggs: EggSacRecord[], screenW: number, screenH: number): void {
     const activeIds = new Set<string>();
     for (const e of eggs) {
