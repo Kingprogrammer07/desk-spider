@@ -2,15 +2,9 @@ import './style.css';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { SPIDER_SPECIES, getSpeciesSpec } from '../shared/species';
-import type {
-  AppConfig,
-  InteractiveMode,
-  LifeStage,
-  PetMood,
-  PetProfile,
-  SpiderSpeciesId,
-} from '../shared/types';
-import { TRUST_TIER_LABELS, trustTier } from '../shared/trust';
+import type { AppConfig, InteractiveMode, PetProfile, SpiderSpeciesId } from '../shared/types';
+import { trustTier, trustTierLabel } from '../shared/trust';
+import { LANGS, LANG_NAMES, getLang, isLang, setLang, t, translateError, type MessageKey } from '../shared/i18n';
 import { renderLifeStory } from './lifeStory';
 import { buildFamilyForest, renderFamilyForest } from './familyTree';
 import { renderCredits } from './credits';
@@ -31,22 +25,6 @@ let albumCount = 0;
 let photoBusy = false;
 
 const SWATCHES = ['#d97706', '#10b981', '#dc2626', '#cbd5e1', '#b45309'];
-
-const STAGE_LABELS: Record<LifeStage, string> = {
-  spiderling: 'Chaqaloq (Spiderling)',
-  juvenile: 'O‘smir (Juvenile)',
-  adult: 'Voyaga yetgan (Adult)',
-  matriarch: 'Ustoz (Matriarch)',
-};
-
-const MOOD_LABELS: Record<PetMood, string> = {
-  ecstatic: 'Juda Baxtli',
-  happy: 'Mamnun',
-  curious: 'Qiziquvchan',
-  hungry: 'Och qolgan',
-  lonely: 'Sog‘ingan',
-  sleepy: 'Uyqusiragan',
-};
 
 function todayYmdLocal(): string {
   const d = new Date();
@@ -71,57 +49,67 @@ function getSelectedPet(): PetProfile {
   return found;
 }
 
+/** Language the static layout was built in; a switch rebuilds it. */
+let renderedLang = '';
+
 function render(): void {
   if (!config) return;
+  if (renderedLang && renderedLang !== getLang()) {
+    // The layout carries translated text: rebuild it (and its 3D studio) in the new language.
+    studio?.dispose();
+    studio = null;
+    appEl.innerHTML = '';
+  }
   const pet = getSelectedPet();
   const spec = getSpeciesSpec(pet.species);
   const nextMoltXp = pet.level * 5;
 
   if (!appEl.querySelector('.layout')) {
+    renderedLang = getLang();
     appEl.innerHTML = `
       <div class="layout">
         <div class="col-left">
           <div class="card header-bar">
             <div>
               <h1 class="brand-title">Desk Spider Pet</h1>
-              <p class="brand-sub">3D Protsedural Terrarium</p>
+              <p class="brand-sub">${t('app.subtitle')}</p>
             </div>
-            <span id="status-pill" class="status-pill">Faol</span>
+            <span id="status-pill" class="status-pill"></span>
           </div>
 
           <div class="card preview-card">
             <div id="preview-stage" class="preview-stage">
-              <span class="preview-hint">Aylantirish uchun torting</span>
+              <span class="preview-hint">${t('preview.hint')}</span>
             </div>
             <div class="pet-meta-row">
               <h2 id="preview-name"></h2>
               <span id="preview-sci" class="sci-name"></span>
             </div>
             <div class="photo-row">
-              <button id="btn-photo" type="button">Surat olish</button>
-              <button id="btn-album" type="button">Albom (<span id="album-count">0</span>)</button>
+              <button id="btn-photo" type="button">${t('photo.take')}</button>
+              <button id="btn-album" type="button">${t('photo.album')} (<span id="album-count">0</span>)</button>
             </div>
             <div class="stage-strip">
               <span id="badge-stage" class="badge-chip"></span>
               <span id="badge-mood" class="badge-chip mood"></span>
               <span id="badge-streak" class="badge-chip streak"></span>
-              <span id="badge-trust" class="badge-chip trust" title="Ishonch bosqichi"></span>
+              <span id="badge-trust" class="badge-chip trust" title="${t('badge.trustTitle')}"></span>
             </div>
             <p id="preview-desc" class="brand-sub"></p>
 
             <div class="meters-box">
               <div class="meter-row">
-                <span>To‘qlik</span>
+                <span>${t('meter.hunger')}</span>
                 <div class="meter-track"><div id="fill-hunger" class="meter-fill hunger"></div></div>
                 <span id="val-hunger"></span>
               </div>
               <div class="meter-row">
-                <span>Mehr</span>
+                <span>${t('meter.affection')}</span>
                 <div class="meter-track"><div id="fill-affection" class="meter-fill affection"></div></div>
                 <span id="val-affection"></span>
               </div>
               <div class="meter-row">
-                <span>Ishonch</span>
+                <span>${t('meter.trust')}</span>
                 <div class="meter-track"><div id="fill-trust" class="meter-fill trust"></div></div>
                 <span id="val-trust"></span>
               </div>
@@ -135,32 +123,32 @@ function render(): void {
             <div class="stats-grid">
               <div class="stat-box">
                 <span id="stat-lvl" class="stat-val"></span>
-                <span class="stat-lbl">Daraja</span>
+                <span class="stat-lbl">${t('stat.level')}</span>
               </div>
               <div class="stat-box">
                 <span id="stat-bugs" class="stat-val"></span>
-                <span class="stat-lbl">Hasharot</span>
+                <span class="stat-lbl">${t('stat.bugs')}</span>
               </div>
               <div class="stat-box">
                 <span id="stat-molts" class="stat-val"></span>
-                <span class="stat-lbl">Po‘st / Yosh</span>
+                <span class="stat-lbl">${t('stat.moltsAge')}</span>
               </div>
             </div>
           </div>
 
           <div class="card">
-            <h3 class="section-title">Tezkor Boshqaruv</h3>
+            <h3 class="section-title">${t('section.quick')}</h3>
             <div class="actions-grid">
-              <button id="btn-pet" class="primary">Erkalash (Silash)</button>
-              <button id="btn-spawn-bug">Hasharot Tashlash</button>
-              <button id="btn-laser">Lazer O‘yinchoq</button>
-              <button id="btn-bait">Qo‘lda Oziqlantirish</button>
-              <button id="btn-lay-egg">Tuxum Qo‘yish</button>
-              <button id="btn-weave">To‘r To‘qish</button>
-              <button id="btn-molt">Po‘st Tashlash</button>
-              <button id="btn-clear-webs">To‘rlarni Tozalash</button>
-              <button id="btn-hide-overlay">Overlayni Yashirish</button>
-              <button id="btn-pause">Pauza</button>
+              <button id="btn-pet" class="primary"></button>
+              <button id="btn-spawn-bug">${t('btn.spawnBug')}</button>
+              <button id="btn-laser"></button>
+              <button id="btn-bait"></button>
+              <button id="btn-lay-egg">${t('btn.layEgg')}</button>
+              <button id="btn-weave">${t('btn.weave')}</button>
+              <button id="btn-molt">${t('btn.molt')}</button>
+              <button id="btn-clear-webs">${t('btn.clearWebs')}</button>
+              <button id="btn-hide-overlay"></button>
+              <button id="btn-pause"></button>
             </div>
             <p id="ui-notice" class="brand-sub" style="margin-top:8px;min-height:16px;color:#fbbf24;"></p>
           </div>
@@ -169,106 +157,113 @@ function render(): void {
         <div class="col-right">
           <div class="card">
             <div class="header-bar" style="margin-bottom: 10px;">
-              <h3 class="section-title" style="margin: 0;">O‘rgimchaklar (<span id="pet-count">1</span>/<span id="pet-max"></span>)</h3>
+              <h3 class="section-title" style="margin: 0;">${t('section.spiders')} (<span id="pet-count">1</span>/<span id="pet-max"></span>)</h3>
               <div style="display:flex;gap:6px;">
-                <button id="btn-add-pet">+ Yangi</button>
-                <button id="btn-del-pet" class="danger">O‘chirish</button>
+                <button id="btn-add-pet">${t('btn.addPet')}</button>
+                <button id="btn-del-pet" class="danger">${t('btn.delPet')}</button>
               </div>
             </div>
             <div id="roster-tabs" class="roster-tabs"></div>
 
             <div class="field-grid">
               <div class="field">
-                <label>Ism</label>
+                <label>${t('field.name')}</label>
                 <input id="inp-name" type="text" maxlength="20" />
               </div>
               <div class="field">
-                <label>Tur</label>
+                <label>${t('field.species')}</label>
                 <select id="sel-species">
-                  <option value="jumping">Jumping Spider (Habronattus)</option>
-                  <option value="wolf">Wolf Spider (Rabidosa)</option>
-                  <option value="black_widow">Black Widow (Latrodectus)</option>
+                  <option value="jumping">${t('species.jumping.name')} (Habronattus)</option>
+                  <option value="wolf">${t('species.wolf.name')} (Rabidosa)</option>
+                  <option value="black_widow">${t('species.black_widow.name')} (Latrodectus)</option>
                 </select>
               </div>
               <div class="field">
-                <label>O‘lcham <span id="lbl-scale">1.0x</span></label>
+                <label>${t('field.size')} <span id="lbl-scale">1.0x</span></label>
                 <input id="rng-scale" type="range" min="0.6" max="2.0" step="0.05" />
               </div>
               <div class="field">
-                <label>Aksent rangi</label>
+                <label>${t('field.tint')}</label>
                 <div id="swatches" class="swatches"></div>
               </div>
             </div>
           </div>
 
           <div class="card">
-            <h3 class="section-title">Xarakter va Kundalik</h3>
+            <h3 class="section-title">${t('section.lifeStory')}</h3>
             <div id="trait-chips" class="stage-strip"></div>
             <ul id="diary-list" class="diary-list"></ul>
           </div>
 
           <div class="card">
-            <h3 class="section-title">Ilmiy Ma’lumotnoma</h3>
+            <h3 class="section-title">${t('section.science')}</h3>
             <div id="science-card"></div>
             <div class="fact-box">
               <div class="fact-head">
-                <span class="fact-label">Bilasizmi?</span>
-                <button id="btn-next-fact" type="button">Keyingi fakt</button>
+                <span class="fact-label">${t('fact.label')}</span>
+                <button id="btn-next-fact" type="button">${t('btn.nextFact')}</button>
               </div>
               <p id="fact-text"></p>
             </div>
           </div>
 
           <div class="card">
-            <h3 class="section-title">Oila Daraxti</h3>
+            <h3 class="section-title">${t('section.family')}</h3>
             <div id="family-tree"></div>
           </div>
 
           <div class="card">
-            <h3 class="section-title">Tuxum Xaltalari va Nasl</h3>
+            <h3 class="section-title">${t('section.eggs')}</h3>
             <div id="eggs-panel"></div>
           </div>
 
           <div class="card">
-            <h3 class="section-title">Ekosistema va Audio</h3>
+            <h3 class="section-title">${t('section.ecosystem')}</h3>
             <div class="field-grid">
               <div class="field">
-                <label>Faollik / Ta’qib <span id="lbl-aggr"></span></label>
+                <label>${t('eco.aggression')} <span id="lbl-aggr"></span></label>
                 <input id="rng-aggr" type="range" min="0" max="1" step="0.05" />
               </div>
               <div class="field">
-                <label>To‘r zichligi <span id="lbl-web"></span></label>
+                <label>${t('eco.webDensity')} <span id="lbl-web"></span></label>
                 <input id="rng-web" type="range" min="0" max="1" step="0.05" />
               </div>
               <div class="field">
-                <label>Hasharotlar tezligi <span id="lbl-bugs"></span></label>
+                <label>${t('eco.bugRate')} <span id="lbl-bugs"></span></label>
                 <input id="rng-bugs" type="range" min="0.2" max="2.5" step="0.1" />
               </div>
               <div class="field">
-                <label>ASMR ovoz <span id="lbl-vol"></span></label>
+                <label>${t('eco.volume')} <span id="lbl-vol"></span></label>
                 <input id="rng-vol" type="range" min="0" max="1" step="0.05" />
               </div>
             </div>
           </div>
 
           <div class="card">
-            <h3 class="section-title">Windows Integratsiya & Maxfiylik</h3>
+            <h3 class="section-title">${t('section.language')}</h3>
+            <select id="sel-language" aria-label="${t('section.language')}">
+              ${LANGS.map((l) => `<option value="${l}">${LANG_NAMES[l]}</option>`).join('')}
+            </select>
+          </div>
+
+          <div class="card">
+            <h3 class="section-title">${t('section.windows')}</h3>
             <div class="toggle-list" id="toggles-list"></div>
           </div>
 
           <div class="card">
-            <h3 class="section-title">3D Model Mualliflari</h3>
+            <h3 class="section-title">${t('section.credits')}</h3>
             <div id="credits"></div>
           </div>
 
           <div class="hotkey-bar">
-            <span><span class="kbd">Ctrl+Alt+O</span> Terrarium</span>
-            <span><span class="kbd">Ctrl+Alt+P</span> Erkalash</span>
-            <span><span class="kbd">Ctrl+Alt+C</span> Chaqirish</span>
-            <span><span class="kbd">Ctrl+Alt+L</span> Lazer</span>
-            <span><span class="kbd">Ctrl+Alt+F</span> Hasharot</span>
-            <span><span class="kbd">Ctrl+Alt+S</span> Yashir</span>
-            <span><span class="kbd">Esc</span> Oddiy rejim</span>
+            <span><span class="kbd">Ctrl+Alt+O</span> ${t('hotkey.terrarium')}</span>
+            <span><span class="kbd">Ctrl+Alt+P</span> ${t('hotkey.pet')}</span>
+            <span><span class="kbd">Ctrl+Alt+C</span> ${t('hotkey.call')}</span>
+            <span><span class="kbd">Ctrl+Alt+L</span> ${t('hotkey.laser')}</span>
+            <span><span class="kbd">Ctrl+Alt+F</span> ${t('hotkey.bug')}</span>
+            <span><span class="kbd">Ctrl+Alt+S</span> ${t('hotkey.hide')}</span>
+            <span><span class="kbd">Esc</span> ${t('hotkey.esc')}</span>
           </div>
         </div>
       </div>
@@ -286,20 +281,20 @@ function render(): void {
   // Update dynamic values
   const pill = document.getElementById('status-pill')!;
   pill.textContent = overlayHidden
-    ? 'Yashirilgan'
+    ? t('status.hidden')
     : config.paused
-      ? 'Pauzada'
-      : 'Ishlamoqda';
+      ? t('status.paused')
+      : t('status.running');
   pill.className = `status-pill ${config.paused || overlayHidden ? 'paused' : ''}`;
 
-  document.getElementById('preview-name')!.textContent = `${pet.name} — ${spec.displayName}`;
+  document.getElementById('preview-name')!.textContent = `${pet.name} — ${t(`species.${pet.species}.name`)}`;
   document.getElementById('preview-sci')!.textContent = spec.scientificName;
-  document.getElementById('preview-desc')!.textContent = spec.summary;
+  document.getElementById('preview-desc')!.textContent = t(`species.${pet.species}.summary`);
 
   document.getElementById('badge-stage')!.textContent =
-    `${STAGE_LABELS[pet.stage] ?? pet.stage} · Nasl #${pet.generation}`;
-  document.getElementById('badge-mood')!.textContent = MOOD_LABELS[pet.mood] ?? pet.mood;
-  document.getElementById('badge-streak')!.textContent = `${pet.careStreakDays} kun seriya`;
+    `${t(`stage.${pet.stage}`)} · ${t('badge.generation', { n: pet.generation })}`;
+  document.getElementById('badge-mood')!.textContent = t(`mood.${pet.mood}`);
+  document.getElementById('badge-streak')!.textContent = t('badge.streak', { n: pet.careStreakDays });
 
   const hunger = Math.round(pet.hunger ?? 75);
   const affection = Math.round(pet.affection ?? 40);
@@ -310,7 +305,7 @@ function render(): void {
   document.getElementById('val-hunger')!.textContent = `${hunger}%`;
   document.getElementById('val-affection')!.textContent = `${affection}%`;
   document.getElementById('val-trust')!.textContent = `${trust}%`;
-  document.getElementById('badge-trust')!.textContent = TRUST_TIER_LABELS[trustTier(trust)];
+  document.getElementById('badge-trust')!.textContent = trustTierLabel(trustTier(trust));
 
   const pillsEl = document.getElementById('ritual-pills')!;
   const daily = pet.daily ?? {
@@ -323,21 +318,30 @@ function render(): void {
   const fedDone = daily.feedsToday > 0;
   const petDone = daily.petsToday > 0 || daily.greetedToday;
   const playDone = daily.playsToday > 0;
-  pillsEl.innerHTML = `
-    <span class="ritual-pill ${fedDone ? 'done' : ''}">${fedDone ? '✓' : '○'} Oziq (${daily.feedsToday}/2)</span>
-    <span class="ritual-pill ${petDone ? 'done' : ''}">${petDone ? '✓' : '○'} Erkalash</span>
-    <span class="ritual-pill ${playDone ? 'done' : ''}">${playDone ? '✓' : '○'} Lazer / O‘yin</span>
-  `;
+  const pill_ = (done: boolean, label: string) => {
+    const el = document.createElement('span');
+    el.className = `ritual-pill ${done ? 'done' : ''}`;
+    el.textContent = `${done ? '✓' : '○'} ${label}`;
+    return el;
+  };
+  pillsEl.replaceChildren(
+    pill_(fedDone, t('ritual.feed', { n: daily.feedsToday })),
+    pill_(petDone, t('ritual.pet')),
+    pill_(playDone, t('ritual.play')),
+  );
   const doneCats = Number(fedDone) + Number(petDone) + Number(playDone);
   document.getElementById('ritual-status')!.textContent = config.sandboxGrowth
-    ? 'Tezkor (Sandbox) rejim — cheklovsiz o‘sish faol'
+    ? t('ritual.sandbox')
     : daily.grewToday
-      ? 'Bugungi kunlik o‘sish olindi! Ertaga keyingi bosqichga o‘tadi.'
-      : `Kunlik o‘sish uchun yana ${Math.max(1, 2 - doneCats)} ta parvarish bajaring.`;
+      ? t('ritual.grewToday')
+      : t('ritual.needMore', { n: Math.max(1, 2 - doneCats) });
 
   document.getElementById('stat-lvl')!.textContent = `${pet.level} (${pet.xp}/${nextMoltXp})`;
   document.getElementById('stat-bugs')!.textContent = String(pet.bugsEaten);
-  document.getElementById('stat-molts')!.textContent = `${pet.moltsCount} / ${pet.ageDays}k`;
+  document.getElementById('stat-molts')!.textContent = t('stat.moltsAgeValue', {
+    molts: pet.moltsCount,
+    age: pet.ageDays,
+  });
   document.getElementById('pet-count')!.textContent = String(config.pets.length);
 
   renderSpeciesScience(document.getElementById('science-card')!, pet.species);
@@ -355,32 +359,31 @@ function render(): void {
 
   const btnPet = document.getElementById('btn-pet')!;
   btnPet.className = interactiveMode === 'pet' ? 'active-toy' : 'primary';
-  btnPet.textContent = interactiveMode === 'pet' ? 'Erkalashni To‘xtatish' : 'Erkalash (Silash)';
+  btnPet.textContent = interactiveMode === 'pet' ? t('btn.petStop') : t('btn.pet');
 
   const btnLaser = document.getElementById('btn-laser')!;
   btnLaser.className = interactiveMode === 'laser' ? 'active-toy' : '';
-  btnLaser.textContent = interactiveMode === 'laser' ? 'Lazerni O‘chirish' : 'Lazer O‘yinchoq';
+  btnLaser.textContent = interactiveMode === 'laser' ? t('btn.laserStop') : t('btn.laser');
 
   const btnBait = document.getElementById('btn-bait')!;
   btnBait.className = interactiveMode === 'bait' ? 'active-toy' : '';
-  btnBait.textContent = interactiveMode === 'bait' ? 'Ozuqani To‘xtatish' : 'Qo‘lda Oziqlantirish';
+  btnBait.textContent = interactiveMode === 'bait' ? t('btn.baitStop') : t('btn.bait');
 
   const canLayEgg =
-    config.pets.length + (config.eggs?.length ?? 0) < 6 &&
+    config.pets.length + (config.eggs?.length ?? 0) < MAX_SPIDERS &&
     (config.sandboxGrowth || ((pet.stage === 'adult' || pet.stage === 'matriarch') && affection >= 70));
   const btnLayEgg = document.getElementById('btn-lay-egg') as HTMLButtonElement;
   btnLayEgg.disabled = !canLayEgg;
-  btnLayEgg.title = canLayEgg
-    ? 'Tuxum xaltasi to‘qish'
-    : 'Voyaga yetgan (Adult, 6-daraja) va Mehr >= 70% bo‘lishi kerak';
+  btnLayEgg.title = canLayEgg ? t('egg.layTitle') : t('egg.layDisabled');
 
   document.getElementById('ui-notice')!.textContent = uiNotice;
   renderEggs();
 
   document.getElementById('btn-hide-overlay')!.textContent = overlayHidden
-    ? 'Overlayni Ko‘rsatish'
-    : 'Overlayni Yashirish';
-  document.getElementById('btn-pause')!.textContent = config.paused ? 'Davom Ettirish' : 'Pauza';
+    ? t('btn.showOverlay')
+    : t('btn.hideOverlay');
+  document.getElementById('btn-pause')!.textContent = config.paused ? t('btn.resume') : t('btn.pause');
+  (document.getElementById('sel-language') as HTMLSelectElement).value = getLang();
   (document.getElementById('btn-del-pet') as HTMLButtonElement).disabled = config.pets.length <= 1;
   document.getElementById('pet-max')!.textContent = String(MAX_SPIDERS);
   (document.getElementById('btn-add-pet') as HTMLButtonElement).disabled =
@@ -392,7 +395,7 @@ function render(): void {
   for (const p of config.pets) {
     const btn = document.createElement('button');
     btn.className = `pet-chip ${p.id === pet.id ? 'selected' : ''}`;
-    btn.textContent = `${p.name} (${SPIDER_SPECIES[p.species].displayName.split(' ')[0]})`;
+    btn.textContent = `${p.name} (${t(`species.${p.species}.name`)})`;
     btn.onclick = () => {
       selectedPetId = p.id;
       render();
@@ -435,7 +438,7 @@ function render(): void {
 
   (document.getElementById('rng-vol') as HTMLInputElement).value = String(config.audioVolume);
   document.getElementById('lbl-vol')!.textContent = config.audioMuted
-    ? 'O‘chirilgan'
+    ? t('eco.muted')
     : `${Math.round(config.audioVolume * 100)}%`;
 
   renderToggles();
@@ -446,7 +449,11 @@ function renderEggs(): void {
   if (!el || !config) return;
   const eggs = config.eggs ?? [];
   if (eggs.length === 0) {
-    el.innerHTML = `<p class="brand-sub" style="margin:0;">Hozircha tuxum xaltasi yo‘q. O‘rgimchak <strong>Voyaga yetgan (6-daraja)</strong> bo‘lib, <strong>Mehr 70%+</strong> ga yetganda tuxum qo‘ya oladi.</p>`;
+    const empty = document.createElement('p');
+    empty.className = 'brand-sub';
+    empty.style.margin = '0';
+    empty.textContent = t('egg.none');
+    el.replaceChildren(empty);
     return;
   }
   el.innerHTML = '';
@@ -459,37 +466,37 @@ function renderEggs(): void {
     const info = document.createElement('div');
     info.className = 'egg-info';
     const title = document.createElement('strong');
-    title.textContent = `${egg.motherName} tuxumi · Nasl #${egg.generation}`;
+    title.textContent = t('egg.title', { name: egg.motherName, gen: egg.generation });
     const sub = document.createElement('span');
-    sub.textContent = `Inkubatsiya: ${pct}% (${egg.warmChecksToday}/2 bugun isitildi)`;
+    sub.textContent = t('egg.incubation', { pct, n: egg.warmChecksToday });
     info.append(title, sub);
     card.appendChild(info);
     const btn = document.createElement('button');
     if (ready) {
       btn.className = 'btn-hatch';
-      btn.textContent = 'Tuxumdan Chiqarish!';
+      btn.textContent = t('btn.hatch');
       btn.onclick = () => {
         void invoke('hatch_egg_sac_cmd', { eggId: egg.id, childName: null })
           .then(() => {
-            uiNotice = 'Yangi chaqaloq o‘rgimchak tuxumdan chiqdi!';
+            uiNotice = t('notice.hatched');
             render();
           })
           .catch((e) => {
-            uiNotice = String(e);
+            uiNotice = translateError(e);
             render();
           });
       };
     } else {
       btn.className = 'btn-warm';
-      btn.textContent = 'Isitish';
+      btn.textContent = t('btn.warm');
       btn.onclick = () => {
         void invoke('warm_egg_sac_cmd', { eggId: egg.id })
           .then(() => {
-            uiNotice = 'Tuxum xaltasi iliq parvarish qilindi.';
+            uiNotice = t('notice.warmed');
             render();
           })
           .catch((e) => {
-            uiNotice = String(e);
+            uiNotice = translateError(e);
             render();
           });
       };
@@ -499,78 +506,35 @@ function renderEggs(): void {
   }
 }
 
+type ToggleKey =
+  | 'sandboxGrowth'
+  | 'windowClimbing'
+  | 'windowPeeking'
+  | 'webWeaving'
+  | 'insectsEnabled'
+  | 'vibrationReaction'
+  | 'screenFlashReaction'
+  | 'hideOnFullscreen'
+  | 'multiMonitor'
+  | 'focusMode'
+  | 'audioMuted'
+  | 'autostart';
+
 function renderToggles(): void {
   if (!config) return;
-  const rows: Array<{
-    key: keyof AppConfig;
-    title: string;
-    desc: string;
-    badge?: string;
-  }> = [
-    {
-      key: 'sandboxGrowth',
-      title: 'Tezkor o‘sish rejimi (Sandbox)',
-      desc: 'Kunlik cheklovni o‘chiradi — har oziqlantirishda darhol o‘sadi va tuxum tez ochadi',
-      badge: 'Test / Demo',
-    },
-    {
-      key: 'windowClimbing',
-      title: 'Ochiq oynalar chekkasida yurish',
-      desc: 'Oynalarning sarlavha va yon qirralariga tirmashib chiqadi',
-    },
-    {
-      key: 'windowPeeking',
-      title: 'Oyna orqasiga yashirinish',
-      desc: 'Oynalar orqasiga kirib chetidan mo‘ralaydi',
-    },
-    {
-      key: 'webWeaving',
-      title: 'Elastik Verlet to‘r to‘qish',
-      desc: 'Burchaklar va oynalar orasida tebranuvchi ipak to‘r quradi',
-    },
-    {
-      key: 'insectsEnabled',
-      title: 'Tabiiy hasharotlar ekosistemasi',
-      desc: 'Pashsha, chivin, kapalak va yaltiroq qo‘ng‘izlarni ovlab o‘sadi',
-    },
-    {
-      key: 'vibrationReaction',
-      title: 'Klaviatura / sichqoncha tebranishi',
-      desc: 'Bosish impulsiga to‘r va o‘rgimchaklar reaksiya bildiradi',
-      badge: 'Matn yozilmaydi',
-    },
-    {
-      key: 'screenFlashReaction',
-      title: 'Ekran yorqinligi o‘zgarishiga reaksiya',
-      desc: 'To‘satdan ochilgan oyna yoki chaqnashga qaraydi',
-      badge: 'Faqat RAMda',
-    },
-    {
-      key: 'hideOnFullscreen',
-      title: 'To‘liq ekranda avtomatik yashirinish',
-      desc: 'O‘yinlar, video va taqdimotlarda ko‘rinmay turadi',
-    },
-    {
-      key: 'multiMonitor',
-      title: 'Ko‘p monitor bo‘ylab yurish',
-      desc: 'Barcha ulangan ekranlarni yagona hudud sifatida ishlatadi',
-    },
-    {
-      key: 'focusMode',
-      title: 'Fokus rejimi',
-      desc: 'Faol yozayotganingizda chetga chiqib, tinch o‘tiradi',
-      badge: 'Matn yozilmaydi',
-    },
-    {
-      key: 'audioMuted',
-      title: 'Mikro-ASMR tovushlarni o‘chirish (Mute)',
-      desc: 'Qadam va to‘r tebranish tovushlarini butunlay o‘chiradi',
-    },
-    {
-      key: 'autostart',
-      title: 'Windows bilan birga ishga tushirish',
-      desc: 'Tizim yoqilganda avtomatik trayda ochiladi',
-    },
+  const rows: Array<{ key: ToggleKey; badge?: MessageKey }> = [
+    { key: 'sandboxGrowth', badge: 'badge.demo' },
+    { key: 'windowClimbing' },
+    { key: 'windowPeeking' },
+    { key: 'webWeaving' },
+    { key: 'insectsEnabled' },
+    { key: 'vibrationReaction', badge: 'badge.noText' },
+    { key: 'screenFlashReaction', badge: 'badge.ramOnly' },
+    { key: 'hideOnFullscreen' },
+    { key: 'multiMonitor' },
+    { key: 'focusMode', badge: 'badge.noText' },
+    { key: 'audioMuted' },
+    { key: 'autostart' },
   ];
 
   const listEl = document.getElementById('toggles-list')!;
@@ -579,14 +543,24 @@ function renderToggles(): void {
     const row = document.createElement('label');
     row.className = 'toggle-row';
     const checked = Boolean(config[r.key]);
-    row.innerHTML = `
-      <div class="toggle-text">
-        <strong>${r.title}${r.badge ? `<span class="privacy-badge">${r.badge}</span>` : ''}</strong>
-        <span>${r.desc}</span>
-      </div>
-      <input class="switch" type="checkbox" ${checked ? 'checked' : ''} />
-    `;
-    const cb = row.querySelector('input')!;
+    const text = document.createElement('div');
+    text.className = 'toggle-text';
+    const title = document.createElement('strong');
+    title.textContent = t(`toggle.${r.key}.title`);
+    if (r.badge) {
+      const badge = document.createElement('span');
+      badge.className = 'privacy-badge';
+      badge.textContent = t(r.badge);
+      title.appendChild(badge);
+    }
+    const desc = document.createElement('span');
+    desc.textContent = t(`toggle.${r.key}.desc`);
+    text.append(title, desc);
+    const cb = document.createElement('input');
+    cb.className = 'switch';
+    cb.type = 'checkbox';
+    cb.checked = checked;
+    row.append(text, cb);
     cb.onchange = () => {
       (config as unknown as Record<string, unknown>)[r.key] = cb.checked;
       queueSave({ ...config! });
@@ -625,9 +599,9 @@ function wireStaticEvents(): void {
         png: Array.from(png),
       });
       albumCount = info.photoCount;
-      uiNotice = 'Surat albomga saqlandi.';
+      uiNotice = t('notice.photoSaved');
     } catch (e) {
-      uiNotice = `Suratni saqlab bo‘lmadi: ${String(e)}`;
+      uiNotice = t('notice.photoFailed', { error: translateError(e) });
     } finally {
       photoBusy = false;
       photoBtn.disabled = false;
@@ -636,7 +610,7 @@ function wireStaticEvents(): void {
   };
   document.getElementById('btn-album')!.onclick = () => {
     void invoke('open_album_folder').catch((e) => {
-      uiNotice = String(e);
+      uiNotice = translateError(e);
       render();
     });
   };
@@ -648,12 +622,12 @@ function wireStaticEvents(): void {
       yNorm: 0.25 + Math.random() * 0.5,
     })
       .then(() => {
-        uiNotice = 'Tuxum xaltasi qo‘yildi! Onasi uni qo‘riqlamoqda.';
+        uiNotice = t('notice.eggLaid');
         void invoke('dispatch_overlay_action', { action: 'lay_egg', payload: selectedPetId });
         render();
       })
       .catch((e) => {
-        uiNotice = String(e);
+        uiNotice = translateError(e);
         render();
       });
   };
@@ -754,6 +728,16 @@ function wireStaticEvents(): void {
     queueSave({ ...config });
   });
 
+  document.getElementById('sel-language')!.addEventListener('change', (e) => {
+    if (!config) return;
+    const value = (e.target as HTMLSelectElement).value;
+    if (!isLang(value)) return;
+    config.language = value;
+    setLang(value);
+    queueSave({ ...config });
+    render();
+  });
+
   document.getElementById('rng-aggr')!.addEventListener('input', (e) => {
     if (!config) return;
     config.aggression = parseFloat((e.target as HTMLInputElement).value);
@@ -787,6 +771,7 @@ function wireStaticEvents(): void {
 
 async function boot(): Promise<void> {
   config = await invoke<AppConfig>('get_config');
+  setLang(config.language);
   albumCount = (await invoke<{ photoCount: number }>('album_info')).photoCount;
   interactiveMode = await invoke<InteractiveMode>('get_interactive_mode');
   overlayHidden = await invoke<boolean>('is_overlay_hidden');
@@ -794,6 +779,7 @@ async function boot(): Promise<void> {
 
   await listen<AppConfig>('config-updated', (ev) => {
     config = ev.payload;
+    setLang(config.language);
     render();
   });
 

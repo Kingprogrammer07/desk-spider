@@ -1,3 +1,4 @@
+import { t } from '../shared/i18n';
 import type { PetProfile } from '../shared/types';
 
 export interface FamilyNode {
@@ -45,8 +46,9 @@ export function renderFamilyForest(container: HTMLElement, forest: readonly Fami
       label.textContent = node.pet.name;
       const meta = document.createElement('span');
       meta.className = 'family-meta';
-      const orphanNote = !node.pet.parentId && node.pet.parentName ? ` · onasi: ${node.pet.parentName}` : '';
-      meta.textContent = `${node.pet.generation}-nasl · Lv ${node.pet.level}${orphanNote}`;
+      const orphanNote =
+        !node.pet.parentId && node.pet.parentName ? t('family.mother', { name: node.pet.parentName }) : '';
+      meta.textContent = t('family.meta', { gen: node.pet.generation, lvl: node.pet.level }) + orphanNote;
       li.append(label, meta);
       if (node.children.length > 0) li.appendChild(build(node.children));
       ul.appendChild(li);

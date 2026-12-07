@@ -13,6 +13,12 @@ const MAX_NAME_CHARS: usize = 24;
 /// Keeps a runaway caller from filling the disk (500 x ~0.3 MB studio shots).
 pub const MAX_PHOTOS: usize = 500;
 
+/// Logs the OS detail and returns the code the WebView translates.
+fn io_error(e: std::io::Error) -> String {
+    eprintln!("{{\"level\":\"error\",\"event\":\"album_io_failed\",\"kind\":\"{:?}\"}}", e.kind());
+    "err.album_io".to_string()
+}
+
 /// `<config dir>/album`, next to config.json.
 pub fn album_dir(config_path: &Path) -> PathBuf {
     config_path
@@ -56,29 +62,29 @@ pub fn save_photo_at(
     max_photos: usize,
 ) -> Result<PathBuf, String> {
     if png.len() < PNG_SIGNATURE.len() || png[..PNG_SIGNATURE.len()] != PNG_SIGNATURE {
-        return Err("Surat PNG formatida emas.".to_string());
+        return Err("err.photo_invalid".to_string());
     }
     if png.len() > MAX_PHOTO_BYTES {
-        return Err("Surat juda katta.".to_string());
+        return Err("err.photo_invalid".to_string());
     }
     if count_photos(dir) >= max_photos {
-        return Err(format!("Albom to‘la ({max_photos} ta surat). Eskilarini o‘chirib, qayta urinib ko‘ring."));
+        return Err("err.album_full".to_string());
     }
-    fs::create_dir_all(dir).map_err(|e| format!("Albom papkasini yaratib bo‘lmadi: {e}"))?;
+    fs::create_dir_all(dir).map_err(io_error)?;
     let stem = format!("{}_{}_{}", date_ymd, stamp, safe_file_stem(pet_name));
     for attempt in 0..100u32 {
         let name = if attempt == 0 { format!("{stem}.png") } else { format!("{stem}_{attempt}.png") };
         let path = dir.join(name);
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
-                file.write_all(png).map_err(|e| format!("Suratni saqlab bo‘lmadi: {e}"))?;
+                file.write_all(png).map_err(io_error)?;
                 return Ok(path);
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("Suratni saqlab bo‘lmadi: {e}")),
+            Err(e) => return Err(io_error(e)),
         }
     }
-    Err("Suratni saqlab bo‘lmadi: bo‘sh fayl nomi topilmadi.".to_string())
+    Err("err.album_io".to_string())
 }
 
 pub fn count_photos(dir: &Path) -> usize {

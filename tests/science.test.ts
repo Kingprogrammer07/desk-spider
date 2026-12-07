@@ -20,10 +20,13 @@ describe('scientific reference data', () => {
   it('backs every animal with at least one fact and https sources', () => {
     const entries = [...Object.values(SPIDER_SCIENCE), ...Object.values(INSECT_SCIENCE)];
     for (const e of entries) {
-      expect(e.facts.length).toBeGreaterThan(0);
+      expect(e.facts.uz.length).toBeGreaterThan(0);
+      // Every language tells the same facts (one translation per Uzbek line)
+      expect(e.facts.en).toHaveLength(e.facts.uz.length);
+      expect(e.facts.ru).toHaveLength(e.facts.uz.length);
       expect(e.sources.length).toBeGreaterThan(0);
       for (const s of e.sources) expect(s.url).toMatch(/^https:\/\/[^\s"]+$/);
     }
-    expect(allFacts().length).toBe(entries.reduce((n, e) => n + e.facts.length, 0));
+    expect(allFacts('en').length).toBe(entries.reduce((n, e) => n + e.facts.en.length, 0));
   });
 });

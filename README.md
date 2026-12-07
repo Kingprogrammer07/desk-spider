@@ -10,6 +10,9 @@ Windows 11 uchun ultrayengil, to‘liq oflayn va real-time 3D PBR grafikali desk
 - **Mikro-ASMR Audio va Interaktiv Rejimlar:** Web Audio API orqali sintezlangan qadam/to‘r/ov tovushlari, **Lazer O‘yinchoq** va **Qo‘lda Oziqlantirish** rejimlari.
 - **100% Oflayn va Maxfiy:** Internet va akkaunt yo‘q; klaviatura matni yozib olinmaydi (`GetLastInputInfo` faqat vaqt impulsini oladi), ixtiyoriy ekran yorqinligi detektori esa faqat RAM’da hisoblanadi.
 
+## Tillar
+Ilova o‘zbek (standart), ingliz va rus tillarida ishlaydi. Tilni Terrarium'dagi „Til“ bo‘limidan almashtirasiz; tray menyusi ham shu tilga o‘tadi. Yangi matn qo‘shilganda uni `src/shared/locales/` dagi uchala lug‘atga yozish shart (testlar tekshiradi).
+
 ## Qisqa tugmalar
 - `Ctrl+Alt+O` — Terrarium boshqaruv panelini ochish
 - `Ctrl+Alt+S` — O‘rgimchaklarni ko‘rsatish / yashirish

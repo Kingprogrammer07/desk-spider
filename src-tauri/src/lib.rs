@@ -1,4 +1,5 @@
 pub mod album;
+pub mod i18n;
 pub mod journal;
 pub mod overlay;
 pub mod personality;
@@ -42,6 +43,7 @@ fn save_config_cmd(
     };
     let prev_multi = state.config.lock().unwrap().multi_monitor;
     let prev_auto = state.config.lock().unwrap().autostart;
+    let prev_lang = state.config.lock().unwrap().language;
 
     save_config(&state.path, &clean)?;
     *state.config.lock().unwrap() = clean.clone();
@@ -53,6 +55,10 @@ fn save_config_cmd(
         } else {
             let _ = autolaunch.disable();
         }
+    }
+
+    if clean.language != prev_lang {
+        tray::refresh_tray_language(&app, clean.language);
     }
 
     if clean.multi_monitor != prev_multi {
@@ -85,7 +91,7 @@ fn save_album_photo(state: State<'_, SettingsState>, pet_id: String, png: Vec<u8
             .iter()
             .find(|p| p.id == pet_id)
             .map(|p| p.name.clone())
-            .ok_or_else(|| "O‘rgimchak topilmadi.".to_string())?
+            .ok_or_else(|| "err.pet_not_found".to_string())?
     };
     let dir = album::album_dir(&state.path);
     album::save_photo(&dir, &pet_name, &current_local_ymd(), &png)?;
@@ -104,13 +110,13 @@ fn album_info(state: State<'_, SettingsState>) -> AlbumInfo {
 #[tauri::command]
 fn open_album_folder(state: State<'_, SettingsState>) -> Result<(), String> {
     let dir = album::album_dir(&state.path);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Albom papkasini yaratib bo‘lmadi: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|_| "err.album_io".to_string())?;
     let dir = dir.canonicalize().unwrap_or(dir);
     std::process::Command::new(windows_explorer())
         .arg(&dir)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Albomni ochib bo‘lmadi: {e}"))
+        .map_err(|_| "err.album_io".to_string())
 }
 
 /// Absolute path to explorer.exe: never pick up a copy planted next to the app.
@@ -132,13 +138,13 @@ fn is_safe_https_url(url: &str) -> bool {
 #[tauri::command]
 fn open_source_link(url: String) -> Result<(), String> {
     if !is_safe_https_url(&url) {
-        return Err("Havola qabul qilinmadi.".to_string());
+        return Err("err.link_rejected".to_string());
     }
     std::process::Command::new(windows_explorer())
         .arg(&url)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Havolani ochib bo‘lmadi: {e}"))
+        .map_err(|_| "err.open_failed".to_string())
 }
 
 #[cfg(test)]

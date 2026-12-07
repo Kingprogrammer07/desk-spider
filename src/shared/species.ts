@@ -3,10 +3,7 @@ import type { SpiderSpeciesId, SpeciesSpec } from './types';
 export const SPIDER_SPECIES: Record<SpiderSpeciesId, SpeciesSpec> = {
   jumping: {
     id: 'jumping',
-    displayName: 'Jumping Spider',
     scientificName: 'Habronattus coecatus',
-    summary:
-      'Mayda, epchil ovchi: katta old ko‘zlari bilan masofani o‘lchab, xavfsizlik ipini bog‘lab sakraydi.',
     bodyLengthPx: 32,
     prosomaRatio: 0.48,
     abdomenRatio: [0.45, 0.41, 0.57],
@@ -30,10 +27,7 @@ export const SPIDER_SPECIES: Record<SpiderSpeciesId, SpeciesSpec> = {
   },
   wolf: {
     id: 'wolf',
-    displayName: 'Wolf Spider',
     scientificName: 'Rabidosa rabida',
-    summary:
-      'To‘r to‘qimaydigan tungi ovchi: yugurib quvadi, ona tuxum xaltasini o‘zi bilan olib yuradi.',
     bodyLengthPx: 42,
     prosomaRatio: 0.46,
     abdomenRatio: [0.37, 0.34, 0.62],
@@ -57,10 +51,7 @@ export const SPIDER_SPECIES: Record<SpiderSpeciesId, SpeciesSpec> = {
   },
   black_widow: {
     id: 'black_widow',
-    displayName: 'Black Widow',
     scientificName: 'Latrodectus mactans',
-    summary:
-      'Yaltiroq qora, qorni ostida qizil qum soat belgisi bor; burchaklarda chigal to‘r to‘qiydi.',
     bodyLengthPx: 36,
     prosomaRatio: 0.34,
     abdomenRatio: [0.58, 0.56, 0.68],

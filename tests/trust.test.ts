@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { CALLABLE_TRUST, RIDE_CURSOR_TRUST, TRUST_TIER_LABELS, trustTier } from '../src/shared/trust';
+import { CALLABLE_TRUST, RIDE_CURSOR_TRUST, trustTier, trustTierLabel } from '../src/shared/trust';
+import { setLang } from '../src/shared/i18n';
 
 describe('trust tiers', () => {
   it('walks the taming journey from wild to bonded', () => {
@@ -15,7 +16,11 @@ describe('trust tiers', () => {
   it('treats corrupt values as wild and labels every tier', () => {
     expect(trustTier(Number.NaN)).toBe('wild');
     for (const tier of ['wild', 'wary', 'curious', 'friend', 'bonded'] as const) {
-      expect(TRUST_TIER_LABELS[tier].length).toBeGreaterThan(0);
+      for (const lang of ['uz', 'en', 'ru'] as const) {
+        setLang(lang);
+        expect(trustTierLabel(tier).length).toBeGreaterThan(0);
+      }
+      setLang('uz');
     }
   });
 });

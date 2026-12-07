@@ -421,7 +421,7 @@ input[type="range"] {
 
 .meter-row {
   display: grid;
-  grid-template-columns: 78px 1fr 34px;
+  grid-template-columns: 104px minmax(0, 1fr) 34px;
   align-items: center;
   gap: 8px;
   font-size: 11.5px;

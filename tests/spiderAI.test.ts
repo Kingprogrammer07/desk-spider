@@ -27,6 +27,7 @@ function defaultConfig(): AppConfig {
     autostart: false,
     aggression: 0.7,
     focusMode: true,
+    language: 'uz',
   };
 }
 

@@ -1,16 +1,9 @@
 import type { JournalEntry, LifeStage, Personality } from '../shared/types';
-import { TRUST_TIER_LABELS, type TrustTier } from '../shared/trust';
+import { t, type MessageKey } from '../shared/i18n';
+import { trustTierLabel, type TrustTier } from '../shared/trust';
 
 type TraitKey = keyof Personality;
-
-/** Word shown when a trait is clearly high / clearly low. */
-const TRAIT_WORDS: Record<TraitKey, { high: string; low: string }> = {
-  boldness: { high: 'Jasur', low: 'Uyatchan' },
-  curiosity: { high: 'Qiziquvchan', low: 'Befarq' },
-  appetite: { high: 'Ochko‘z', low: 'Kam yeydi' },
-  playfulness: { high: 'O‘yinqaroq', low: 'Jiddiy' },
-  laziness: { high: 'Dangasa', low: 'G‘ayratli' },
-};
+const TRAIT_KEYS: readonly TraitKey[] = ['boldness', 'curiosity', 'appetite', 'playfulness', 'laziness'];
 
 /** Below this distance from neutral (0.5) a trait does not define the spider. */
 const DISTINCT_TRAIT = 0.12;
@@ -18,60 +11,52 @@ const DISTINCT_TRAIT = 0.12;
 /** Up to `max` character words, strongest first. Empty for a perfectly average spider. */
 export function describePersonality(p: Personality | null, max = 3): string[] {
   if (!p) return [];
-  return (Object.keys(TRAIT_WORDS) as TraitKey[])
-    .map((key) => ({ key, delta: p[key] - 0.5 }))
+  return TRAIT_KEYS.map((key) => ({ key, delta: p[key] - 0.5 }))
     .filter(({ delta }) => Number.isFinite(delta) && Math.abs(delta) >= DISTINCT_TRAIT)
     .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
     .slice(0, max)
-    .map(({ key, delta }) => (delta > 0 ? TRAIT_WORDS[key].high : TRAIT_WORDS[key].low));
+    .map(({ key, delta }) => t(`trait.${key}.${delta > 0 ? 'high' : 'low'}` as MessageKey));
 }
 
-const STAGE_BY_INDEX: LifeStage[] = ['spiderling', 'juvenile', 'adult', 'matriarch'];
-const STAGE_WORDS: Record<LifeStage, string> = {
-  spiderling: 'Chaqaloq',
-  juvenile: 'O‘smir',
-  adult: 'Voyaga yetgan',
-  matriarch: 'Ustoz',
-};
-const TIER_BY_INDEX: TrustTier[] = ['wild', 'wary', 'curious', 'friend', 'bonded'];
-const MONTHS = ['yan', 'fev', 'mar', 'apr', 'may', 'iyn', 'iyl', 'avg', 'sen', 'okt', 'noy', 'dek'];
+const STAGE_BY_INDEX: readonly LifeStage[] = ['spiderling', 'juvenile', 'adult', 'matriarch'];
+const TIER_BY_INDEX: readonly TrustTier[] = ['wild', 'wary', 'curious', 'friend', 'bonded'];
 
-/** "2026-12-07" -> "7-dek". Unparseable dates are shown as given. */
+/** "2026-12-07" -> "7-dek" / "Dec 7" / "7 дек". Unparseable dates are shown as given. */
 export function formatDiaryDate(ymd: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
   if (!m) return ymd;
   const monthNo = Number(m[2]);
-  const month = monthNo >= 1 && monthNo <= 12 ? MONTHS.at(monthNo - 1) : undefined;
-  return month ? `${Number(m[3])}-${month}` : ymd;
+  if (monthNo < 1 || monthNo > 12) return ymd;
+  return t('diary.date', { d: Number(m[3]), m: t(`month.${monthNo}` as MessageKey) });
 }
 
 export function describeJournalEntry(entry: JournalEntry): string {
   switch (entry.kind) {
     case 'met':
-      return 'Biz tanishdik';
+      return t('diary.met');
     case 'hatched':
-      return `Tuxumdan chiqdi (${entry.value}-nasl)`;
+      return t('diary.hatched', { n: entry.value });
     case 'first_meal':
-      return 'Birinchi o‘ljasini yedi';
+      return t('diary.firstMeal');
     case 'level_up':
-      return `Po‘st tashlab ${entry.value}-darajaga chiqdi`;
+      return t('diary.levelUp', { n: entry.value });
     case 'stage_reached': {
       const stage = STAGE_BY_INDEX.at(entry.value);
-      return stage ? `Yangi bosqich: ${STAGE_WORDS[stage]}` : 'Yangi bosqichga o‘tdi';
+      return stage ? t('diary.stage', { stage: t(`stage.${stage}`) }) : t('diary.stageUnknown');
     }
     case 'trust_tier': {
       const tier = TIER_BY_INDEX.at(entry.value);
-      return tier ? `Ishonchi oshdi: ${TRUST_TIER_LABELS[tier]}` : 'Ishonchi oshdi';
+      return tier ? t('diary.trust', { tier: trustTierLabel(tier) }) : t('diary.trustUnknown');
     }
     case 'egg_laid':
-      return 'Tuxum xaltasi qo‘ydi';
+      return t('diary.eggLaid');
     case 'care_streak':
-      return `${entry.value} kun ketma-ket parvarish`;
+      return t('diary.streak', { n: entry.value });
   }
 }
 
 /**
- * Fills the "Xarakter va kundalik" card: character chips and the newest diary lines.
+ * Fills the character & diary card: character chips and the newest diary lines.
  * Uses textContent only (no HTML from data).
  */
 export function renderLifeStory(
@@ -83,7 +68,7 @@ export function renderLifeStory(
 ): void {
   const words = describePersonality(personality);
   traitsEl.replaceChildren(
-    ...(words.length > 0 ? words : ['Muvozanatli']).map((w) => {
+    ...(words.length > 0 ? words : [t('trait.balanced')]).map((w) => {
       const chip = document.createElement('span');
       chip.className = 'badge-chip trait';
       chip.textContent = w;
@@ -95,7 +80,7 @@ export function renderLifeStory(
   if (recent.length === 0) {
     const empty = document.createElement('li');
     empty.className = 'diary-empty';
-    empty.textContent = 'Hali yozuv yo‘q. Birinchi ov, po‘st tashlash va ishonch bosqichlari shu yerda paydo bo‘ladi.';
+    empty.textContent = t('diary.empty');
     diaryEl.replaceChildren(empty);
     return;
   }

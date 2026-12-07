@@ -1,3 +1,4 @@
+use crate::i18n::Language;
 use crate::journal::{self, JournalEntry, JournalKind};
 use crate::personality::{self, Personality, Upbringing};
 use serde::{Deserialize, Serialize};
@@ -214,6 +215,9 @@ pub struct AppConfig {
     /// Spiders keep out of the way while the user types/clicks intensively.
     #[serde(default = "default_true")]
     pub focus_mode: bool,
+    /// UI language (uz default, en, ru).
+    #[serde(default)]
+    pub language: Language,
 }
 
 impl Default for PetProfile {
@@ -270,6 +274,7 @@ impl Default for AppConfig {
             autostart: false,
             aggression: 0.65,
             focus_mode: true,
+            language: Language::Uz,
         }
     }
 }
@@ -467,6 +472,9 @@ pub fn sanitize_config(mut cfg: AppConfig) -> AppConfig {
     cfg.insect_spawn_rate = cfg.insect_spawn_rate.clamp(0.1, 3.0);
     cfg.audio_volume = cfg.audio_volume.clamp(0.0, 1.0);
     cfg.aggression = cfg.aggression.clamp(0.0, 1.0);
+    if cfg.language == Language::Unknown {
+        cfg.language = Language::Uz;
+    }
     cfg
 }
 
@@ -703,25 +711,25 @@ pub fn lay_egg_sac(
     today_ymd: &str,
 ) -> Result<EggSacRecord, String> {
     if cfg.pets.len() + cfg.eggs.len() >= MAX_SPIDERS {
-        return Err(format!("Terrarium to‘la (bir vaqtda {MAX_SPIDERS} tagacha o‘rgimchak, tuxumlar ham hisobga kiradi)."));
+        return Err("err.terrarium_full".to_string());
     }
     let idx = cfg
         .pets
         .iter()
         .position(|p| p.id == mother_pet_id)
-        .ok_or_else(|| "O‘rgimchak topilmadi.".to_string())?;
+        .ok_or_else(|| "err.pet_not_found".to_string())?;
     let mother = &cfg.pets[idx];
     if !cfg.sandbox_growth
         && mother.stage != LifeStage::Adult
         && mother.stage != LifeStage::Matriarch
     {
-        return Err("Tuxum qo‘yish uchun o‘rgimchak Voyaga yetgan (Adult, 6-daraja) bo‘lishi kerak.".to_string());
+        return Err("err.egg_needs_adult".to_string());
     }
     if !cfg.sandbox_growth && mother.affection < 70.0 {
-        return Err("Tuxum qo‘yish uchun mehr darajasi kamida 70% bo‘lishi kerak.".to_string());
+        return Err("err.egg_needs_affection".to_string());
     }
     if cfg.eggs.iter().any(|e| e.mother_pet_id == mother_pet_id) {
-        return Err("Bu o‘rgimchakning faol tuxum xaltasi allaqachon bor.".to_string());
+        return Err("err.egg_already".to_string());
     }
 
     let egg_seq = cfg.eggs.len() + cfg.pets.len() + 100;
@@ -758,7 +766,7 @@ pub fn warm_egg_sac(
         .eggs
         .iter_mut()
         .find(|e| e.id == egg_id)
-        .ok_or_else(|| "Tuxum xaltasi topilmadi.".to_string())?;
+        .ok_or_else(|| "err.egg_not_found".to_string())?;
     if egg.last_warm_date != today_ymd {
         egg.warm_checks_today = 0;
         egg.last_warm_date = today_ymd.to_string();
@@ -782,9 +790,9 @@ pub fn hatch_egg_sac(
         .eggs
         .iter()
         .position(|e| e.id == egg_id)
-        .ok_or_else(|| "Tuxum topilmadi.".to_string())?;
+        .ok_or_else(|| "err.egg_not_found".to_string())?;
     if !cfg.sandbox_growth && cfg.eggs[pos].incubation < 0.999 {
-        return Err("Tuxum xaltasi hali 100% yetilmagan.".to_string());
+        return Err("err.egg_not_ready".to_string());
     }
     let egg = cfg.eggs.remove(pos);
     let mother_traits = cfg
@@ -1058,8 +1066,10 @@ mod tests {
     fn configs_without_focus_mode_default_it_on() {
         let mut value = serde_json::to_value(AppConfig::default()).unwrap();
         value.as_object_mut().unwrap().remove("focusMode");
+        value.as_object_mut().unwrap().remove("language");
         let parsed: AppConfig = serde_json::from_value(value).expect("legacy config parses");
         assert!(parsed.focus_mode);
+        assert_eq!(parsed.language, Language::Uz);
     }
 
     #[test]

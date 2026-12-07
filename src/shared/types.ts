@@ -1,3 +1,5 @@
+import type { Lang } from './i18n';
+
 export type SpiderSpeciesId = 'jumping' | 'wolf' | 'black_widow';
 
 export type InteractiveMode = 'passive' | 'laser' | 'bait' | 'pet';
@@ -110,6 +112,8 @@ export interface AppConfig {
   aggression: number;
   /** Spiders keep out of the way while the user types/clicks intensively. */
   focusMode: boolean;
+  /** UI language (uz default, en, ru); tray menu and app text follow it. */
+  language: Lang;
 }
 
 export interface DesktopWindow {
@@ -145,9 +149,7 @@ export interface DesktopSnapshot {
 
 export interface SpeciesSpec {
   id: SpiderSpeciesId;
-  displayName: string;
   scientificName: string;
-  summary: string;
   bodyLengthPx: number;
   prosomaRatio: number;
   abdomenRatio: [number, number, number];

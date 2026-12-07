@@ -27,6 +27,7 @@ import {
 import { PetTooltip } from './petTooltip';
 import { UserActivityTracker } from '../engine/userActivity';
 import { logWarn } from '../shared/log';
+import { setLang, t } from '../shared/i18n';
 import { SilkDraglinePool, WebSystem } from '../engine/webPhysics';
 import { WindowWorld } from '../engine/windowWorld';
 import type { CareActionKind } from '../shared/types';
@@ -183,6 +184,7 @@ let config: AppConfig = {
   autostart: false,
   aggression: 0.65,
   focusMode: true,
+  language: 'uz',
 };
 
 let interactiveMode: InteractiveMode = 'passive';
@@ -269,7 +271,10 @@ function syncPets(pets: PetProfile[]): void {
 }
 
 function applyConfig(next: AppConfig): void {
+  const langChanged = next.language !== config.language;
   config = next;
+  setLang(next.language);
+  if (langChanged) updateHud();
   audio.setMuted(next.audioMuted);
   audio.setVolume(next.audioVolume);
   syncPets(next.pets);
@@ -308,19 +313,19 @@ function updateHud(): void {
   const coreMat = laserCore.material as THREE.MeshBasicMaterial;
   const haloMat = laserHalo.material as THREE.MeshBasicMaterial;
   if (interactiveMode === 'laser') {
-    hudEl.textContent = 'Lazer O‘yinchoq faol — Esc, o‘ng tugma yoki shu yerni bosing (chiqish)';
+    hudEl.textContent = t('hud.laser');
     hudEl.classList.add('visible');
     coreMat.color.setHex(0xff2a4b);
     haloMat.color.setHex(0xff4d6d);
     laserGroup.visible = true;
   } else if (interactiveMode === 'pet') {
-    hudEl.textContent = 'Erkalash rejimi faol — o‘rgimchakni silang yoki tuxum ustiga bosing | Esc: chiqish';
+    hudEl.textContent = t('hud.pet');
     hudEl.classList.add('visible');
     coreMat.color.setHex(0xfbbf24);
     haloMat.color.setHex(0xfde68a);
     laserGroup.visible = true;
   } else if (interactiveMode === 'bait') {
-    hudEl.textContent = 'Ozuqa tashlash faol — bosing | Esc yoki o‘ng tugma: chiqish';
+    hudEl.textContent = t('hud.bait');
     hudEl.classList.add('visible');
     laserGroup.visible = false;
   } else {

@@ -8,28 +8,25 @@ use crate::overlay::{
     set_interactive_mode_internal, show_control_window, sync_overlay_visibility, InteractiveMode,
     OverlayRuntimeState,
 };
+use crate::i18n::{tray_text, Language, TrayText};
 use crate::settings::{save_config, SettingsState};
 
-pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open_i = MenuItem::with_id(app, "open_control", "Terrarium Panelini Ochish", true, None::<&str>)?;
+/// The tray menu in `lang`; rebuilt when the user switches language.
+fn build_menu(app: &AppHandle, lang: Language) -> tauri::Result<Menu<tauri::Wry>> {
+    let item = |id: &str, text: TrayText| MenuItem::with_id(app, id, tray_text(lang, text), true, None::<&str>);
+    let open_i = item("open_control", TrayText::OpenTerrarium)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
-    let toggle_hide_i =
-        MenuItem::with_id(app, "toggle_overlay", "O‘rgimchaklarni Ko‘rsat / Yashir (Ctrl+Alt+S)", true, None::<&str>)?;
-    let laser_i =
-        MenuItem::with_id(app, "toggle_laser", "Lazer O‘yinchoq Rejimi (Ctrl+Alt+L)", true, None::<&str>)?;
-    let pet_i =
-        MenuItem::with_id(app, "toggle_pet", "Erkalash / Mehr Rejimi (Ctrl+Alt+P)", true, None::<&str>)?;
-    let call_i =
-        MenuItem::with_id(app, "call_pets", "O‘rgimchaklarni Chaqirish (Ctrl+Alt+C)", true, None::<&str>)?;
-    let spawn_bug_i =
-        MenuItem::with_id(app, "spawn_bug", "Hasharot Tashlash (Ctrl+Alt+F)", true, None::<&str>)?;
-    let weave_i = MenuItem::with_id(app, "weave_web", "To‘r To‘qish", true, None::<&str>)?;
-    let clear_webs_i = MenuItem::with_id(app, "clear_webs", "To‘rlarni Tozalash", true, None::<&str>)?;
-    let mute_i = MenuItem::with_id(app, "toggle_mute", "ASMR Ovozni O‘chir / Yoq", true, None::<&str>)?;
+    let toggle_hide_i = item("toggle_overlay", TrayText::ToggleOverlay)?;
+    let laser_i = item("toggle_laser", TrayText::Laser)?;
+    let pet_i = item("toggle_pet", TrayText::Pet)?;
+    let call_i = item("call_pets", TrayText::Call)?;
+    let spawn_bug_i = item("spawn_bug", TrayText::SpawnBug)?;
+    let weave_i = item("weave_web", TrayText::Weave)?;
+    let clear_webs_i = item("clear_webs", TrayText::ClearWebs)?;
+    let mute_i = item("toggle_mute", TrayText::Mute)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let quit_i = MenuItem::with_id(app, "quit", "Chiqish", true, None::<&str>)?;
-
-    let menu = Menu::with_items(
+    let quit_i = item("quit", TrayText::Quit)?;
+    Menu::with_items(
         app,
         &[
             &open_i,
@@ -45,14 +42,28 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &sep2,
             &quit_i,
         ],
-    )?;
+    )
+}
+
+/// Re-labels the tray menu after a language switch.
+pub fn refresh_tray_language(app: &AppHandle, lang: Language) {
+    if let (Some(tray), Ok(menu)) = (app.tray_by_id(TRAY_ID), build_menu(app, lang)) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
+const TRAY_ID: &str = "main-tray";
+
+pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let lang = app.state::<SettingsState>().config.lock().unwrap().language;
+    let menu = build_menu(app, lang)?;
 
     let icon = app
         .default_window_icon()
         .cloned()
         .expect("default window icon must exist");
 
-    TrayIconBuilder::with_id("main-tray")
+    TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Desk Spider Pet")
         .icon(icon)
         .menu(&menu)
