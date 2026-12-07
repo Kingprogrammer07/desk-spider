@@ -91,4 +91,47 @@ describe('Verlet Silk Web Physics', () => {
     const maxVibAfterDecay = Math.max(...web.nodes.map((n) => n.vibration));
     expect(maxVibAfterDecay).toBeLessThan(0.05);
   });
+
+  it('snaps only the strands a cursor swipe passes through', () => {
+    const sys = new WebSystem(3);
+    const web = sys.spawnCornerOrSpanWeb(
+      [
+        { x: 100, y: 500 },
+        { x: 500, y: 500 },
+        { x: 300, y: 150 },
+      ],
+      4,
+    )!;
+    const before = sys.getActiveStrandCount();
+    const cx = web.centerX;
+    const cy = web.centerY;
+
+    const broken = sys.cutAlongSegment(cx - 400, cy + 2, cx + 400, cy + 2, 9);
+    expect(broken).toBeGreaterThan(0);
+    expect(sys.getActiveStrandCount()).toBe(before - broken);
+    expect(sys.getActiveStrandCount()).toBeGreaterThan(0);
+    // Every snapped strand spans the cut line; strands wholly above or below it survive.
+    for (const s of web.strands) {
+      const ya = web.nodes[s.a].y;
+      const yb = web.nodes[s.b].y;
+      const wholeSide = (ya > cy + 12 && yb > cy + 12) || (ya < cy - 8 && yb < cy - 8);
+      if (wholeSide) expect(s.broken).toBe(false);
+    }
+    expect(Math.max(...web.nodes.map((n) => n.vibration))).toBeGreaterThan(0.2);
+  });
+
+  it('leaves silk untouched when the swipe misses the web', () => {
+    const sys = new WebSystem(3);
+    sys.spawnCornerOrSpanWeb(
+      [
+        { x: 100, y: 500 },
+        { x: 500, y: 500 },
+        { x: 300, y: 150 },
+      ],
+      4,
+    );
+    const before = sys.getActiveStrandCount();
+    expect(sys.cutAlongSegment(900, 900, 1200, 950, 9)).toBe(0);
+    expect(sys.getActiveStrandCount()).toBe(before);
+  });
 });

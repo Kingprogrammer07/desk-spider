@@ -7,6 +7,12 @@ import type {
   ScreenFlash,
   SpeciesSpec,
 } from '../shared/types';
+import {
+  CALM_CURSOR_SPEED,
+  computeFleeTarget,
+  cursorFleeRadius,
+  isCursorThreatening,
+} from './cursorInteraction';
 import type { Vec3 } from './ikGait';
 import type { SpiderRigLike } from './spiderModel';
 import type { SilkWeb, WebAnchorInput, WebSystem } from './webPhysics';
@@ -114,6 +120,11 @@ export class SpiderBrain {
   private petCooldownSec = 0;
   private activeEggId: string | null = null;
   private eggSpinRequested = false;
+  /** How long a hurried cursor has stayed inside the flee radius (debounces jittery samples). */
+  private cursorThreatSec = 0;
+  /** After a dash the spider stays wary: no greeting or hunting near the cursor for a moment. */
+  private fleeCooldownSec = 0;
+  private fleePlannedFrom: { x: number; y: number } | null = null;
 
   private readonly wrapDuration = 2.4;
   private readonly feedDuration = 4.2;
@@ -282,6 +293,7 @@ export class SpiderBrain {
     this.fullness = Math.max(0.05, this.fullness - safeDt * 0.012);
     this.stateTimer -= safeDt;
     if (this.petCooldownSec > 0) this.petCooldownSec = Math.max(0, this.petCooldownSec - safeDt);
+    if (this.fleeCooldownSec > 0) this.fleeCooldownSec = Math.max(0, this.fleeCooldownSec - safeDt);
 
     // Spring-damper vertical body suspension for natural landing/step bounce
     const springForce = -110 * this.bodyVerticalOffset - 14 * this.bodyVerticalVel;
@@ -314,7 +326,11 @@ export class SpiderBrain {
       }
     }
 
+    const fledFromCursor =
+      mode === 'passive' && this.maybeFleeFromCursor(cursor, distToCursor, cursorSpeed, world, safeDt);
+
     if (
+      !fledFromCursor &&
       this.state !== 'FREEZE' &&
       this.state !== 'POUNCE' &&
       this.state !== 'MOLT' &&
@@ -373,6 +389,8 @@ export class SpiderBrain {
       (this.pet.trust ?? 0) >= 24 &&
       distToCursor < 480 &&
       cursorSpeed > 25 &&
+      cursorSpeed <= CALM_CURSOR_SPEED &&
+      this.fleeCooldownSec <= 0 &&
       (this.state === 'WANDER' || this.state === 'IDLE_BREATHE')
     ) {
       this.transitionTo('MORNING_GREET', 2.8);
@@ -405,6 +423,7 @@ export class SpiderBrain {
 
     if (
       mode === 'passive' &&
+      this.fleeCooldownSec <= 0 &&
       (this.state === 'WANDER' || this.state === 'IDLE_BREATHE' || this.state === 'CLIMB_WINDOW')
     ) {
       let bestPrey: PreyTarget | null = null;
@@ -542,14 +561,7 @@ export class SpiderBrain {
         this.pos.z += (-1.5 - this.pos.z) * 0.2;
         this.steerToward(this.targetPos.x, this.targetPos.y, desiredSpeed, safeDt);
 
-        if (
-          mode === 'passive' &&
-          creepDist < this.spec.pounceRange * 0.7 &&
-          this.spec.pouncePower > 0.6 &&
-          cursorSpeed < 160
-        ) {
-          this.startPounce(cursor.x, cursor.y, callbacks);
-        } else if (creepDist < 28 || this.stateTimer <= 0) {
+        if (creepDist < 28 || this.stateTimer <= 0) {
           this.transitionTo('IDLE_BREATHE', 1.6);
         }
         break;
@@ -591,7 +603,12 @@ export class SpiderBrain {
 
       case 'WEAVE_WEB': {
         webSpinning = true;
-        if (!this.weaveTask || this.weaveTask.stepIdx >= this.weaveTask.steps.length || this.stateTimer <= 0) {
+        if (
+          !this.weaveTask ||
+          this.weaveTask.stepIdx >= this.weaveTask.steps.length ||
+          this.stateTimer <= 0 ||
+          !webs.webs.includes(this.weaveTask.web)
+        ) {
           this.transitionTo('IDLE_BREATHE', 1.4);
           break;
         }
@@ -771,8 +788,10 @@ export class SpiderBrain {
       }
 
       case 'COMPANION_PERCH': {
-        const offsetX = this.pos.x < cursor.x ? -82 : 82;
-        const offsetY = this.pos.y < cursor.y ? -52 : 52;
+        // Perch just outside this spider's flee radius so sitting nearby never reads as a threat
+        const perchDist = cursorFleeRadius(this.pet.trust ?? 28) + 32;
+        const offsetX = (this.pos.x < cursor.x ? -1 : 1) * perchDist * 0.86;
+        const offsetY = (this.pos.y < cursor.y ? -1 : 1) * perchDist * 0.51;
         const goalX = mode === 'pet' ? cursor.x : Math.max(48, Math.min(world.screenW - 48, cursor.x + offsetX));
         const goalY = mode === 'pet' ? cursor.y : Math.max(48, Math.min(world.screenH - 48, cursor.y + offsetY));
         const rem = Math.hypot(goalX - this.pos.x, goalY - this.pos.y);
@@ -901,6 +920,52 @@ export class SpiderBrain {
     this.transitionTo('POUNCE', 0.5);
   }
 
+  /**
+   * Passive-mode shyness: a hurried cursor inside the trust-scaled flee radius sends the
+   * spider running to an on-screen escape point. Slow approaches are tolerated so
+   * gentle hover-petting keeps working.
+   */
+  private maybeFleeFromCursor(
+    cursor: { x: number; y: number },
+    distToCursor: number,
+    cursorSpeed: number,
+    world: WindowWorld,
+    dt: number,
+  ): boolean {
+    if (!isCursorThreatening(distToCursor, cursorSpeed, this.pet.trust ?? 28)) {
+      this.cursorThreatSec = 0;
+      return false;
+    }
+    this.cursorThreatSec += dt;
+    // One jittery sample must not scare the spider off; a genuine swipe (4x calm speed) may.
+    const sustained = this.cursorThreatSec >= 0.08 || cursorSpeed > CALM_CURSOR_SPEED * 4;
+    if (!sustained || !SpiderBrain.CURSOR_FLEE_STATES.has(this.state)) return false;
+    if (this.state === 'FLEE' && this.fleePlannedFrom) {
+      // Mid-dash: re-plan only when the cursor has moved enough to make the old escape point stale.
+      const drift = Math.hypot(cursor.x - this.fleePlannedFrom.x, cursor.y - this.fleePlannedFrom.y);
+      if (drift < 60 && this.stateTimer > 0.5) return false;
+    }
+    const goal = computeFleeTarget(this.pos, cursor, world.screenW, world.screenH, 220 + this.rand() * 80);
+    this.targetPos = { x: goal.x, y: goal.y, z: 0 };
+    this.transitionTo('FLEE', 1.3);
+    this.fleePlannedFrom = { x: cursor.x, y: cursor.y };
+    this.fleeCooldownSec = 2.5;
+    return true;
+  }
+
+  /** States a cursor may chase the spider out of (weaving, feeding, molting, guarding etc. hold their ground). */
+  private static readonly CURSOR_FLEE_STATES: ReadonlySet<SpiderState> = new Set<SpiderState>([
+    'IDLE_BREATHE',
+    'GROOM',
+    'WANDER',
+    'CLIMB_WINDOW',
+    'STALK',
+    'FLEE',
+    'HUNT_PREY',
+    'COMPANION_PERCH',
+    'CURL_SLEEP',
+  ]);
+
   private steerToward(tx: number, ty: number, speed: number, dt: number): void {
     const dx = tx - this.pos.x;
     const dy = ty - this.pos.y;
@@ -989,9 +1054,9 @@ export class SpiderBrain {
       return;
     }
 
+    // Curious spiders watch the cursor from where they are instead of approaching it
     if (distCursor < 380 && r < 0.65 + config.aggression * 0.2) {
-      this.targetPos = { x: cursor.x, y: cursor.y, z: 0 };
-      this.transitionTo('STALK', 3.2);
+      this.transitionTo('IDLE_BREATHE', 1.5 + this.rand() * 1.5);
       return;
     }
 

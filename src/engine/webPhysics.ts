@@ -54,6 +54,36 @@ const TMP_QUAT = new THREE.Quaternion();
 const TMP_SCALE = new THREE.Vector3();
 const TMP_MAT = new THREE.Matrix4();
 
+function pointSegmentDistance(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const lenSq = vx * vx + vy * vy;
+  const t = lenSq > 1e-9 ? Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / lenSq)) : 0;
+  return Math.hypot(px - (ax + vx * t), py - (ay + vy * t));
+}
+
+/** Shortest 2D distance between segments AB and CD (0 when they cross). */
+function segmentDistance(
+  ax: number, ay: number, bx: number, by: number,
+  cx: number, cy: number, dx: number, dy: number,
+): number {
+  const cross = (ox: number, oy: number, px: number, py: number, qx: number, qy: number) =>
+    (px - ox) * (qy - oy) - (py - oy) * (qx - ox);
+  const d1 = cross(ax, ay, bx, by, cx, cy);
+  const d2 = cross(ax, ay, bx, by, dx, dy);
+  const d3 = cross(cx, cy, dx, dy, ax, ay);
+  const d4 = cross(cx, cy, dx, dy, bx, by);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
+    return 0;
+  }
+  return Math.min(
+    pointSegmentDistance(ax, ay, cx, cy, dx, dy),
+    pointSegmentDistance(bx, by, cx, cy, dx, dy),
+    pointSegmentDistance(cx, cy, ax, ay, bx, by),
+    pointSegmentDistance(dx, dy, ax, ay, bx, by),
+  );
+}
+
 export class WebSystem {
   readonly group = new THREE.Group();
   readonly webs: SilkWeb[] = [];
@@ -264,6 +294,30 @@ export class WebSystem {
         }
       }
     }
+  }
+
+  /**
+   * Snaps every intact strand passing within `radius` px of the segment (x0,y0)-(x1,y1),
+   * e.g. a fast cursor swipe, and sets the surrounding silk trembling.
+   * Returns how many strands broke. Webs left with no intact strand are removed on the next `step`.
+   */
+  cutAlongSegment(x0: number, y0: number, x1: number, y1: number, radius = 9): number {
+    let broken = 0;
+    for (const web of this.webs) {
+      for (const s of web.strands) {
+        if (s.broken) continue;
+        const a = web.nodes[s.a];
+        const b = web.nodes[s.b];
+        if (segmentDistance(x0, y0, x1, y1, a.x, a.y, b.x, b.y) < radius) {
+          s.broken = true;
+          broken++;
+        }
+      }
+    }
+    if (broken > 0) {
+      this.pluckAt((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0.9, 110);
+    }
+    return broken;
   }
 
   applyGlobalImpulse(strength: number): void {

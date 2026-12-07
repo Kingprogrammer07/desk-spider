@@ -184,4 +184,138 @@ describe('Biological Spider AI State Machine', () => {
 
     rig.dispose();
   });
+
+  it('runs from a hurried cursor and stays on screen', () => {
+    const spec = getSpeciesSpec('wolf');
+    const rig = new SpiderRig(spec, { x: 800, y: 500, z: 0 }, 0);
+    const pet = defaultPet();
+    pet.trust = 10;
+    const brain = new SpiderBrain(pet, spec, rig, { x: 800, y: 500, z: 0 }, 21);
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const cursor = { x: 700, y: 500, vx: 400, vy: 0 };
+
+    // A sustained hurried approach (> 80 ms), not a single sample, sends it running
+    for (let i = 0; i < 6; i++) {
+      brain.update(0.016, world, webs, cursor, 0, null, [], defaultConfig(), 'passive');
+    }
+    expect(brain.state).toBe('FLEE');
+
+    for (let i = 0; i < 40; i++) {
+      brain.update(0.02, world, webs, { ...cursor, vx: 0 }, 0, null, [], defaultConfig(), 'passive');
+    }
+    expect(brain.pos.x).toBeGreaterThan(830);
+    expect(brain.pos.x).toBeLessThan(1707);
+    rig.dispose();
+  });
+
+  it('tolerates a slow, gentle approach so hover-petting still works', () => {
+    const spec = getSpeciesSpec('jumping');
+    const rig = new SpiderRig(spec, { x: 500, y: 500, z: 0 }, 0);
+    const pet = defaultPet();
+    pet.trust = 10;
+    const brain = new SpiderBrain(pet, spec, rig, { x: 500, y: 500, z: 0 }, 3);
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+
+    brain.update(0.016, world, new WebSystem(), { x: 540, y: 500, vx: -60, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+    expect(brain.state).not.toBe('FLEE');
+    rig.dispose();
+  });
+
+  it('lets a bonded spider stay put when the cursor hurries past nearby', () => {
+    const spec = getSpeciesSpec('jumping');
+    const rig = new SpiderRig(spec, { x: 500, y: 500, z: 0 }, 0);
+    const pet = defaultPet();
+    pet.trust = 90;
+    const brain = new SpiderBrain(pet, spec, rig, { x: 500, y: 500, z: 0 }, 3);
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+
+    brain.update(0.016, world, new WebSystem(), { x: 580, y: 500, vx: 600, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+    expect(brain.state).not.toBe('FLEE');
+    rig.dispose();
+  });
+
+  it('never stalks or pounces on the cursor in passive mode', () => {
+    const spec = getSpeciesSpec('jumping');
+    const rig = new SpiderRig(spec, { x: 500, y: 500, z: 0 }, 0);
+    const brain = new SpiderBrain(defaultPet(), spec, rig, { x: 500, y: 500, z: 0 }, 77);
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const seen = new Set<string>();
+
+    for (let i = 0; i < 1500; i++) {
+      brain.update(0.03, world, webs, { x: 620, y: 520, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+      seen.add(brain.state);
+    }
+    expect(seen.has('STALK')).toBe(false);
+    expect(seen.has('POUNCE')).toBe(false);
+    rig.dispose();
+  });
+
+  it('ignores a single jittery speed spike during a calm hover', () => {
+    const spec = getSpeciesSpec('jumping');
+    const rig = new SpiderRig(spec, { x: 500, y: 500, z: 0 }, 0);
+    const pet = defaultPet();
+    pet.trust = 10;
+    const brain = new SpiderBrain(pet, spec, rig, { x: 500, y: 500, z: 0 }, 3);
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const speeds = [90, 250, 80, 120, 230, 60, 140];
+    for (const vx of speeds) {
+      brain.update(0.016, world, webs, { x: 560, y: 500, vx, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+      expect(brain.state).not.toBe('FLEE');
+    }
+    rig.dispose();
+  });
+
+  it('abandons weaving when its unfinished web is cut away', () => {
+    const spec = getSpeciesSpec('black_widow');
+    const rig = new SpiderRig(spec, { x: 120, y: 860, z: 0 }, 0);
+    const brain = new SpiderBrain(defaultPet(), spec, rig, { x: 120, y: 860, z: 0 }, 5);
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+
+    brain.triggerWeaveWeb(world, webs);
+    for (let i = 0; i < 400 && brain.state !== 'WEAVE_WEB'; i++) {
+      brain.update(0.03, world, webs, { x: 1500, y: 200, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+    }
+    expect(brain.state).toBe('WEAVE_WEB');
+    webs.clearAll();
+    brain.update(0.03, world, webs, { x: 1500, y: 200, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+    expect(brain.state).not.toBe('WEAVE_WEB');
+    expect(brain.getDragline()).toBeNull();
+    rig.dispose();
+  });
+
+  it('does not greet a cursor that is chasing it, and stays wary of prey right after fleeing', () => {
+    const spec = getSpeciesSpec('wolf');
+    const rig = new SpiderRig(spec, { x: 800, y: 500, z: 0 }, 0);
+    const pet = defaultPet();
+    pet.trust = 30;
+    pet.daily.greetedToday = false;
+    const brain = new SpiderBrain(pet, spec, rig, { x: 800, y: 500, z: 0 }, 8);
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+
+    // Hurried cursor nearby: greeting must not start, spider runs instead
+    for (let i = 0; i < 8; i++) {
+      brain.update(0.016, world, webs, { x: 760, y: 500, vx: 500, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+      expect(brain.state).not.toBe('MORNING_GREET');
+    }
+    expect(brain.state).toBe('FLEE');
+
+    // Right after the dash a trapped bug next to it does not pull it straight back
+    const preys: PreyTarget[] = [{ id: 9, x: brain.pos.x + 20, y: brain.pos.y, z: 0, trapped: true, consumed: false }];
+    brain.transitionTo('IDLE_BREATHE', 1.0);
+    brain.update(0.016, world, webs, { x: 1600, y: 900, vx: 0, vy: 0 }, 0, null, preys, defaultConfig(), 'passive');
+    expect(brain.state).not.toBe('HUNT_PREY');
+    rig.dispose();
+  });
 });

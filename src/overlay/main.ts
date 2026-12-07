@@ -16,6 +16,15 @@ import { EggSacSystem } from '../engine/eggSac3d';
 import { GlbSpiderRig, loadCachedGlb } from '../engine/glbSpiderRig';
 import { SpiderBrain } from '../engine/spiderAI';
 import { createExuviaGhost, type ExuviaGhost } from '../engine/spiderModel';
+import {
+  CALM_CURSOR_SPEED,
+  CursorSwipeTracker,
+  HOVER_PET_MIN_SPEED,
+  HOVER_PET_RADIUS,
+  WEB_CUT_RADIUS,
+  pickTooltipTarget,
+} from '../engine/cursorInteraction';
+import { PetTooltip } from './petTooltip';
 import { SilkDraglinePool, WebSystem } from '../engine/webPhysics';
 import { WindowWorld } from '../engine/windowWorld';
 import type { CareActionKind } from '../shared/types';
@@ -24,6 +33,11 @@ const rootEl = document.getElementById('overlay-root')!;
 const hudEl = document.createElement('div');
 hudEl.className = 'toy-hud';
 document.body.appendChild(hudEl);
+const petTooltip = new PetTooltip(document.body);
+const swipeTracker = new CursorSwipeTracker();
+let tooltipPetId: string | null = null;
+const tooltipCandidates: Array<{ id: string; x: number; y: number; brain: SpiderBrain }> = [];
+let lastSilkSnapMs = 0;
 
 let screenW = Math.max(640, window.innerWidth || 1707);
 let screenH = Math.max(480, window.innerHeight || 960);
@@ -231,6 +245,34 @@ function applyConfig(next: AppConfig): void {
   audio.setVolume(next.audioVolume);
   syncPets(next.pets);
   eggSacs.syncFromConfig(next.eggs ?? [], screenW, screenH);
+}
+
+function updatePetTooltip(cursorWorld: { x: number; y: number }): void {
+  if (interactiveMode === 'laser') {
+    petTooltip.update(null, screenW);
+    tooltipPetId = null;
+    return;
+  }
+  tooltipCandidates.length = 0;
+  for (const [id, entry] of brains.entries()) {
+    // A spider hiding behind a window is out of sight: no card for it.
+    if (entry.brain.getPeekingWindowId() !== null) continue;
+    tooltipCandidates.push({ id, x: entry.brain.pos.x, y: entry.brain.pos.y, brain: entry.brain });
+  }
+  const candidates = tooltipCandidates;
+  const target = pickTooltipTarget(cursorWorld, candidates, tooltipPetId);
+  tooltipPetId = target?.id ?? null;
+  petTooltip.update(
+    target
+      ? {
+          pet: target.brain.pet,
+          screenX: target.x,
+          screenY: screenH - target.y,
+          radiusPx: target.brain.spec.bodyLengthPx * target.brain.pet.scale * 1.1,
+        }
+      : null,
+    screenW,
+  );
 }
 
 function updateHud(): void {
@@ -470,6 +512,18 @@ async function init(): Promise<void> {
       }
 
       eggSacs.update(dt);
+      const swipe = swipeTracker.update(
+        cursorWorld.x,
+        cursorWorld.y,
+        Math.hypot(cursorWorld.vx, cursorWorld.vy),
+        interactiveMode === 'passive',
+      );
+      if (swipe && webs.cutAlongSegment(swipe.from.x, swipe.from.y, swipe.to.x, swipe.to.y, WEB_CUT_RADIUS) > 0) {
+        if (nowMs - lastSilkSnapMs > 120) {
+          lastSilkSnapMs = nowMs;
+          audio.playSilkPluck(swipe.to.x / screenW, 1.0);
+        }
+      }
       webs.step(dt, world.windows);
       webs.syncGeometry();
 
@@ -491,7 +545,7 @@ async function init(): Promise<void> {
         if (interactiveMode === 'passive') {
           const distCursor = Math.hypot(cursorWorld.x - entry.brain.pos.x, cursorWorld.y - entry.brain.pos.y);
           const cursorSpd = Math.hypot(cursorWorld.vx, cursorWorld.vy);
-          if (distCursor < 42 && cursorSpd > 8 && cursorSpd < 160) {
+          if (distCursor < HOVER_PET_RADIUS && cursorSpd > HOVER_PET_MIN_SPEED && cursorSpd < CALM_CURSOR_SPEED) {
             calmHoverAccumSec += dt;
             if (calmHoverAccumSec > 0.55) {
               calmHoverAccumSec = 0;
@@ -576,6 +630,7 @@ async function init(): Promise<void> {
       }
 
       world.syncOccluders(activePeekIds);
+      updatePetTooltip(cursorWorld);
 
       // Fade out shed exoskeletons
       for (let i = exuvias.length - 1; i >= 0; i--) {
@@ -593,6 +648,10 @@ async function init(): Promise<void> {
           exuvias.splice(i, 1);
         }
       }
+    } else {
+      petTooltip.update(null, screenW);
+      tooltipPetId = null;
+      swipeTracker.reset();
     }
 
     renderer.render(scene, camera);
