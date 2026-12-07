@@ -209,6 +209,8 @@ export const ru: Record<MessageKey, string> = {
   'bubble.called': 'Иду, иду!',
   'bubble.ride': 'Ура-а, летим!',
   'bubble.scared': 'Ой! Вы меня напугали!',
+  'bubble.territoryWin': 'Это моя территория!',
+  'bubble.territoryYield': 'Ладно, ладно, ухожу…',
   'bubble.fact': 'А вы знали? {fact}',
 
   'section.assistant': 'Помощник',

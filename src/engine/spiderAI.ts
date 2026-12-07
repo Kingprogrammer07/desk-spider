@@ -53,7 +53,8 @@ export type SpiderState =
   | 'SPIN_EGG_SAC'
   | 'GUARD_EGG'
   | 'MORNING_GREET'
-  | 'RIDE_CURSOR';
+  | 'RIDE_CURSOR'
+  | 'THREAT_DISPLAY';
 
 export interface PreyTarget {
   id: number;
@@ -195,6 +196,10 @@ export class SpiderBrain {
   private userIdleSec = 0;
   /** While the user types: the window they type in, which the spider keeps out of. */
   private avoidZone: Rect | null = null;
+  /** Where it usually rests (drifts slowly while it rests): the centre of its ground when it has no web. */
+  private home: { x: number; y: number };
+  /** Rival it is displaying at (THREAT_DISPLAY). */
+  private rival: { x: number; y: number } | null = null;
 
   private readonly wrapDuration = 2.4;
   private readonly feedDuration = 4.2;
@@ -211,6 +216,7 @@ export class SpiderBrain {
     this.rig = rig;
     this.pos = { ...initialPos };
     this.targetPos = { ...initialPos };
+    this.home = { x: initialPos.x, y: initialPos.y };
     this.rngState = seed >>> 0 || 42;
     this.rig.setGrowthScale(pet.scale);
     this.rig.scheduler.resetAllFeet(this.pos, this.heading);
@@ -248,6 +254,48 @@ export class SpiderBrain {
   private get traits(): Personality {
     return this.pet.personality ?? NEUTRAL_PERSONALITY;
   }
+
+  /** Centre of its territory: its web's hub, else where it usually rests. */
+  territoryHome(webs: WebSystem): { x: number; y: number; webRadius: number } {
+    const web = this.hasIntactOwnWeb(webs) ? webs.webs.find((w) => w.id === this.ownWebId) : undefined;
+    if (web) {
+      const hub = web.nodes[web.hubIndex];
+      return { x: hub.x, y: hub.y, webRadius: web.radius };
+    }
+    return { x: this.home.x, y: this.home.y, webRadius: 0 };
+  }
+
+  /** May take part in a territorial clash now (not while eating, molting, weaving, riding...). */
+  canClash(mode: InteractiveMode): boolean {
+    return mode === 'passive' && SpiderBrain.CLASH_STATES.has(this.state);
+  }
+
+  /** Won a clash: face the rival with raised front legs, then chase it off a step if it lingers. */
+  threatDisplay(rival: { x: number; y: number }): void {
+    this.transitionTo('THREAT_DISPLAY', 1.6);
+    this.rival = { x: rival.x, y: rival.y };
+  }
+
+  /** Lost a clash: back away from the winner. */
+  yieldTo(winner: { x: number; y: number }, world: WindowWorld): void {
+    const goal = computeFleeTarget(this.pos, winner, world.screenW, world.screenH, 200 + this.rand() * 80);
+    this.transitionTo('FLEE', 1.6);
+    this.targetPos = { x: goal.x, y: goal.y, z: 0 };
+    // Settle somewhere new rather than walking straight back into the winner's ground.
+    this.home = { x: goal.x, y: goal.y };
+  }
+
+  private static readonly CLASH_STATES: ReadonlySet<SpiderState> = new Set<SpiderState>([
+    'IDLE_BREATHE',
+    'GROOM',
+    'WANDER',
+    'CLIMB_WINDOW',
+    'COMPANION_PERCH',
+    'CURL_SLEEP',
+    'STALK',
+    'HUNT_PREY',
+    'GUARD_EGG',
+  ]);
 
   private rand(): number {
     this.rngState = (this.rngState * 1664525 + 1013904223) >>> 0;
@@ -651,7 +699,36 @@ export class SpiderBrain {
     let happyDance = false;
     let sleeping = false;
 
+    if (this.state === 'IDLE_BREATHE' || this.state === 'CURL_SLEEP') {
+      // Its resting spot becomes "home" over a few minutes of resting.
+      this.home.x += (this.pos.x - this.home.x) * safeDt * 0.02;
+      this.home.y += (this.pos.y - this.home.y) * safeDt * 0.02;
+    }
+
     switch (this.state) {
+      case 'THREAT_DISPLAY': {
+        // Raised front legs (groom clip) while facing the rival; then a short charge if it stays close.
+        grooming = true;
+        this.vel.x = 0;
+        this.vel.y = 0;
+        const rival = this.rival;
+        if (rival) {
+          this.heading = lerpAngle(this.heading, Math.atan2(rival.y - this.pos.y, rival.x - this.pos.x), safeDt * 8);
+        }
+        this.headTilt = 0.22;
+        if (this.stateTimer <= 0) {
+          this.headTilt = 0;
+          if (rival && Math.hypot(rival.x - this.pos.x, rival.y - this.pos.y) < 140) {
+            this.targetPos = { x: rival.x, y: rival.y, z: 0 };
+            this.transitionTo('STALK', 0.8);
+          } else {
+            this.transitionTo('IDLE_BREATHE', 1.2);
+          }
+          this.rival = null;
+        }
+        break;
+      }
+
       case 'IDLE_BREATHE': {
         this.vel.x = 0;
         this.vel.y = 0;

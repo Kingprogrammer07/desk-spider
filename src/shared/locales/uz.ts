@@ -209,6 +209,8 @@ export const uz = {
   'bubble.called': 'Keldim, keldim!',
   'bubble.ride': 'Uraaa, uchyapmiz!',
   'bubble.scared': 'Voy! Qo‘rqitib yubordingiz!',
+  'bubble.territoryWin': 'Bu mening hududim!',
+  'bubble.territoryYield': 'Mayli, mayli, ketdim…',
   'bubble.fact': 'Bilasizmi? {fact}',
 
   'section.assistant': 'Yordamchi',

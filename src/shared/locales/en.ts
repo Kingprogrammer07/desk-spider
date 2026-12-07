@@ -209,6 +209,8 @@ export const en: Record<MessageKey, string> = {
   'bubble.called': 'Coming, coming!',
   'bubble.ride': 'Wheee, we’re flying!',
   'bubble.scared': 'Eek! You scared me!',
+  'bubble.territoryWin': 'This is my turf!',
+  'bubble.territoryYield': 'Okay, okay, I’m going…',
   'bubble.fact': 'Did you know? {fact}',
 
   'section.assistant': 'Helper',

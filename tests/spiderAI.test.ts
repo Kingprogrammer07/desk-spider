@@ -5,6 +5,7 @@ import { SpiderRig } from '../src/engine/spiderModel';
 import { WebSystem } from '../src/engine/webPhysics';
 import { WindowWorld } from '../src/engine/windowWorld';
 import { SpiderBrain, type PreyTarget } from '../src/engine/spiderAI';
+import { findClashes } from '../src/engine/territory';
 
 function defaultConfig(): AppConfig {
   return {
@@ -564,5 +565,42 @@ describe('Biological Spider AI State Machine', () => {
     }
     expect(insideLate).toBe(0);
     rig.dispose();
+  });
+
+  it('settles a territorial meeting: the resident displays, the intruder backs off, nobody is hurt', () => {
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const spec = getSpeciesSpec('wolf');
+    const rigA = new SpiderRig(spec, { x: 600, y: 500, z: 0 }, 0);
+    const rigB = new SpiderRig(spec, { x: 660, y: 500, z: 0 }, 0);
+    const resident = new SpiderBrain({ ...defaultPet(), id: 'res', scale: 1.2, level: 6 }, spec, rigA, { x: 600, y: 500, z: 0 }, 1);
+    const intruder = new SpiderBrain({ ...defaultPet(), id: 'int', scale: 0.9, level: 2 }, spec, rigB, { x: 660, y: 500, z: 0 }, 2);
+    resident.transitionTo('IDLE_BREATHE', 30);
+    intruder.transitionTo('WANDER', 30);
+
+    const toSpider = (b: SpiderBrain, homeX: number) => {
+      const home = b.territoryHome(webs);
+      return {
+        id: b.pet.id, x: b.pos.x, y: b.pos.y, homeX: homeX ?? home.x, homeY: home.y, scale: b.pet.scale,
+        level: b.pet.level, boldness: 0.5, guardingEgg: false, webRadius: 0, available: b.canClash('passive'),
+      };
+    };
+    const clashes = findClashes([toSpider(resident, 600), toSpider(intruder, 1400)], new Map(), 0);
+    expect(clashes).toEqual([{ winnerId: 'res', loserId: 'int' }]);
+    resident.threatDisplay(intruder.pos);
+    intruder.yieldTo(resident.pos, world);
+    expect(resident.state).toBe('THREAT_DISPLAY');
+    expect(intruder.state).toBe('FLEE');
+
+    const startGap = Math.hypot(resident.pos.x - intruder.pos.x, resident.pos.y - intruder.pos.y);
+    for (let i = 0; i < 60; i++) {
+      resident.update(0.02, world, webs, { x: 100, y: 100, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+      intruder.update(0.02, world, webs, { x: 100, y: 100, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+    }
+    expect(Math.hypot(resident.pos.x - intruder.pos.x, resident.pos.y - intruder.pos.y)).toBeGreaterThan(startGap + 100);
+    expect(resident.canClash('laser')).toBe(false);
+    rigA.dispose();
+    rigB.dispose();
   });
 });

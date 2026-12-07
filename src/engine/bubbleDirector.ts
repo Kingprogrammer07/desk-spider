@@ -11,6 +11,8 @@ export type BubbleEvent =
   | 'called'
   | 'ride'
   | 'scared'
+  | 'territory_win'
+  | 'territory_yield'
   | 'fact';
 
 /** Milestones are worth interrupting for; chatter is not. */
@@ -26,6 +28,8 @@ const REPEAT_COOLDOWN: Record<BubbleEvent, number> = {
   called: 20,
   ride: 120,
   scared: 60,
+  territory_win: 120,
+  territory_yield: 120,
   fact: 600,
 };
 

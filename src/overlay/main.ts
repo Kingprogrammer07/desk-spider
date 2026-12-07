@@ -29,6 +29,7 @@ import { UserActivityTracker } from '../engine/userActivity';
 import { BubbleDirector, type BubbleEvent } from '../engine/bubbleDirector';
 import { FOCUS_THRESHOLD } from '../engine/activityPlanner';
 import { SpeechBubbles } from './speechBubbles';
+import { findClashes, type TerritorySpider } from '../engine/territory';
 import { AssistantTimers, parseAssistantCommand, type AssistantEvent } from '../engine/assistantTimers';
 import { emitTo } from '@tauri-apps/api/event';
 import { allFacts } from '../shared/science';
@@ -57,6 +58,42 @@ const VOICE_HZ: Record<SpiderSpeciesId, number> = { jumping: 780, wolf: 520, bla
 let nextFactAtSec = 300 + Math.random() * 300;
 let nextHungerCheckSec = 30;
 let lastIdleSec = 0;
+const lastClash = new Map<string, number>();
+let nextTerritoryCheckSec = 0;
+
+/** Lets spiders that stray onto each other's ground sort it out (display vs. back off). */
+function resolveTerritory(nowSec: number): void {
+  if (brains.size < 2 || nowSec < nextTerritoryCheckSec) return;
+  nextTerritoryCheckSec = nowSec + 0.25;
+  const eggs = config.eggs ?? [];
+  const spiders: TerritorySpider[] = [];
+  for (const [id, entry] of brains) {
+    const b = entry.brain;
+    const home = b.territoryHome(webs);
+    spiders.push({
+      id,
+      x: b.pos.x,
+      y: b.pos.y,
+      homeX: home.x,
+      homeY: home.y,
+      scale: b.pet.scale,
+      level: b.pet.level,
+      boldness: b.pet.personality?.boldness ?? 0.5,
+      guardingEgg: eggs.some((e) => e.motherPetId === id),
+      webRadius: home.webRadius,
+      available: b.canClash(interactiveMode),
+    });
+  }
+  for (const clash of findClashes(spiders, lastClash, nowSec)) {
+    const winner = brains.get(clash.winnerId)?.brain;
+    const loser = brains.get(clash.loserId)?.brain;
+    if (!winner || !loser) continue;
+    winner.threatDisplay(loser.pos);
+    loser.yieldTo(winner.pos, world);
+    say(clash.winnerId, 'territory_win');
+    say(clash.loserId, 'territory_yield');
+  }
+}
 const assistant = new AssistantTimers();
 let nextAssistantStateMs = 0;
 
@@ -111,6 +148,10 @@ function bubbleText(event: BubbleEvent, pet: PetProfile): string {
       return t('bubble.ride');
     case 'scared':
       return t('bubble.scared');
+    case 'territory_win':
+      return t('bubble.territoryWin');
+    case 'territory_yield':
+      return t('bubble.territoryYield');
     case 'fact': {
       const facts = allFacts(getLang());
       const fact = facts[Math.floor(Math.random() * facts.length)];
@@ -705,6 +746,7 @@ async function init(): Promise<void> {
       const nowSec = nowMs / 1000;
       const focusedNow = isUserFocused();
       for (const ev of assistant.tick(nowMs)) announceAssistantEvent(ev, nowMs);
+      resolveTerritory(nowSec);
       if (nowMs >= nextAssistantStateMs) {
         nextAssistantStateMs = nowMs + 1000;
         void emitTo('control', 'assistant-state', assistant.snapshot(nowMs)).catch((err: unknown) =>
