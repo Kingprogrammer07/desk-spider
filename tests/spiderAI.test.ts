@@ -520,4 +520,27 @@ describe('Biological Spider AI State Machine', () => {
       rig.dispose();
     }
   });
+
+  it('comes back to finish prey it already started wrapping instead of leaving a cocoon forever', () => {
+    const spec = getSpeciesSpec('black_widow');
+    const rig = new SpiderRig(spec, { x: 300, y: 300, z: 0 }, 0);
+    const brain = new SpiderBrain(defaultPet(), spec, rig, { x: 300, y: 300, z: 0 }, 11);
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const preys: PreyTarget[] = [{ id: 7, x: 318, y: 300, z: 0, trapped: true, consumed: false }];
+    const far = { x: 1500, y: 900, vx: 0, vy: 0 };
+
+    for (let i = 0; i < 200 && (preys[0].wrapProgress ?? 0) < 0.3; i++) {
+      brain.update(0.02, world, webs, far, 0, null, preys, defaultConfig(), 'passive');
+    }
+    expect(brain.state).toBe('WRAP_PREY');
+    brain.triggerManualMolt(); // interrupted half-way through wrapping
+
+    for (let i = 0; i < 2000 && !preys[0].consumed; i++) {
+      brain.update(0.02, world, webs, far, 0, null, preys, defaultConfig(), 'passive');
+    }
+    expect(preys[0].consumed).toBe(true);
+    rig.dispose();
+  });
 });

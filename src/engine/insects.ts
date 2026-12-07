@@ -182,6 +182,9 @@ function getWingTexture(kind: InsectKind): THREE.Texture {
   return tex;
 }
 
+const MAX_LIVE_BUGS = 5;
+const MAX_TOTAL_BUGS = 10;
+
 export class InsectSwarm {
   readonly root = new THREE.Group();
   readonly bugs: InsectEntity[] = [];
@@ -440,7 +443,10 @@ export class InsectSwarm {
   ): void {
     const safeDt = Math.min(0.033, Math.max(0.001, dt));
 
-    if (enabled && this.bugs.length < 5) {
+    // Cocoons waiting to be eaten do not count against the live population (else they block
+    // new prey); the hard cap bounds memory if spiders never come back for them.
+    const liveBugs = this.bugs.filter((b) => (b.wrapProgress ?? 0) <= 0 && (b.feedProgress ?? 0) <= 0).length;
+    if (enabled && liveBugs < MAX_LIVE_BUGS && this.bugs.length < MAX_TOTAL_BUGS) {
       this.spawnCooldown -= safeDt * Math.max(0.2, spawnRate);
       if (this.spawnCooldown <= 0) {
         this.spawnRandom(screenW, screenH);

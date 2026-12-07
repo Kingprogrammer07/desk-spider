@@ -58,6 +58,8 @@ export interface PreyTarget {
   consumed: boolean;
   wrapProgress?: number;
   feedProgress?: number;
+  /** Pet currently wrapping or eating it; others leave it alone until released. */
+  handlerId?: string | null;
 }
 
 export interface SpiderCallbacks {
@@ -171,6 +173,8 @@ export class SpiderBrain {
   private ownWebId: number | null = null;
   /** Walking over because the user called it; rewarded once on arrival. */
   private answeringCall = false;
+  /** Prey this spider is wrapping or eating right now (released if interrupted). */
+  private handledPrey: PreyTarget | null = null;
   /** How long a bonded spider has sat next to a resting cursor (it climbs on after a moment). */
   private cursorRestSec = 0;
   private rideCooldownSec = 0;
@@ -245,6 +249,11 @@ export class SpiderBrain {
     this.stateTimer = duration;
     this.pendingWeaveSite = null;
     this.answeringCall = false;
+    if (this.handledPrey && next !== 'WRAP_PREY' && next !== 'FEED') {
+      // Interrupted mid-meal: the half-wrapped cocoon stays put and is picked up again later.
+      if (this.handledPrey.handlerId === this.pet.id) this.handledPrey.handlerId = null;
+      this.handledPrey = null;
+    }
     if (next !== 'PEEK_BEHIND') {
       this.activePeek = null;
     }
@@ -332,6 +341,21 @@ export class SpiderBrain {
     this.targetPos = { x: start.x, y: start.y, z: 0 };
     this.pendingWeaveSite = site;
     return true;
+  }
+
+  /** Starts (or resumes) wrapping, or eating if the prey is already fully wrapped. */
+  private beginHandling(prey: PreyTarget): void {
+    prey.trapped = true;
+    const wrapped = prey.wrapProgress ?? 0;
+    if (wrapped >= 1) {
+      this.transitionTo('FEED', this.feedDuration * (1 - Math.min(0.95, prey.feedProgress ?? 0)));
+    } else {
+      prey.wrapProgress = Math.max(0.05, wrapped);
+      this.transitionTo('WRAP_PREY', this.wrapDuration * (1 - Math.min(0.95, prey.wrapProgress)));
+    }
+    prey.handlerId = this.pet.id;
+    this.handledPrey = prey;
+    this.targetPreyId = prey.id;
   }
 
   /** True for species that build capture webs (only cobweb weavers in this app). */
@@ -561,9 +585,11 @@ export class SpiderBrain {
       let bestPrey: PreyTarget | null = null;
       let bestScore = Infinity;
       for (const p of preys) {
-        if (p.consumed || (p.wrapProgress ?? 0) > 0) continue;
+        if (p.consumed || (p.handlerId && p.handlerId !== this.pet.id)) continue;
         const d = Math.hypot(p.x - this.pos.x, p.y - this.pos.y);
-        const score = p.trapped ? d * 0.35 : d;
+        // A cocoon it already started is its stored meal: it goes back for it first.
+        const cocoon = (p.wrapProgress ?? 0) > 0;
+        const score = cocoon ? d * 0.2 : p.trapped ? d * 0.35 : d;
         if (d < 520 && score < bestScore) {
           bestScore = score;
           bestPrey = p;
@@ -571,7 +597,8 @@ export class SpiderBrain {
       }
       const huntChance =
         0.25 * (0.4 + config.aggression) * traitScale(this.traits.appetite, 0.5) * this.huntingHourFactor();
-      if (bestPrey && (bestPrey.trapped || this.rand() < huntChance)) {
+      const sure = bestPrey && (bestPrey.trapped || (bestPrey.wrapProgress ?? 0) > 0);
+      if (bestPrey && (sure || this.rand() < huntChance)) {
         this.targetPreyId = bestPrey.id;
         this.transitionTo('HUNT_PREY', 6.5);
       }
@@ -744,9 +771,7 @@ export class SpiderBrain {
               ? preys.find((p) => p.id === this.targetPreyId && !p.consumed)
               : null;
           if (prey && Math.hypot(prey.x - this.pos.x, prey.y - this.pos.y) < 44) {
-            prey.trapped = true;
-            prey.wrapProgress = 0.05;
-            this.transitionTo('WRAP_PREY', this.wrapDuration);
+            this.beginHandling(prey);
           } else {
             this.transitionTo('IDLE_BREATHE', 1.1);
           }
@@ -780,7 +805,9 @@ export class SpiderBrain {
       }
 
       case 'HUNT_PREY': {
-        const prey = preys.find((p) => p.id === this.targetPreyId && !p.consumed);
+        const prey = preys.find(
+          (p) => p.id === this.targetPreyId && !p.consumed && (!p.handlerId || p.handlerId === this.pet.id),
+        );
         if (!prey) {
           this.transitionTo('WANDER', 2.0);
           break;
@@ -793,9 +820,7 @@ export class SpiderBrain {
 
         const d = Math.hypot(prey.x - this.pos.x, prey.y - this.pos.y);
         if (d < 34) {
-          prey.trapped = true;
-          prey.wrapProgress = 0.05;
-          this.transitionTo('WRAP_PREY', this.wrapDuration);
+          this.beginHandling(prey);
         } else if (d < 96 && this.spec.pouncePower > 0.5) {
           this.startPounce(leadX, leadY, callbacks);
         } else if (this.stateTimer <= 0) {
@@ -818,8 +843,7 @@ export class SpiderBrain {
         this.vel.x = -Math.sin(orbitAng) * 90;
         this.vel.y = Math.cos(orbitAng) * 90;
 
-        const prog = Math.min(1, 1 - this.stateTimer / this.wrapDuration);
-        prey.wrapProgress = prog;
+        prey.wrapProgress = Math.max(prey.wrapProgress ?? 0, Math.min(1, 1 - this.stateTimer / this.wrapDuration));
         if (this.stateTimer <= 0) {
           prey.wrapProgress = 1;
           prey.feedProgress = 0.02;
@@ -840,11 +864,13 @@ export class SpiderBrain {
             Math.atan2(prey.y - this.pos.y, prey.x - this.pos.x),
             safeDt * 8,
           );
-          prey.feedProgress = Math.min(1, 1 - this.stateTimer / this.feedDuration);
+          prey.feedProgress = Math.max(prey.feedProgress ?? 0, Math.min(1, 1 - this.stateTimer / this.feedDuration));
           if (this.stateTimer <= 0) {
             prey.consumed = true;
             this.fullness = Math.min(1, this.fullness + 0.45);
             callbacks.onFeedBug?.(this.pet.id, prey.id, this.pos.x, this.pos.y);
+            prey.handlerId = null;
+            this.handledPrey = null;
             this.targetPreyId = null;
           }
         }
