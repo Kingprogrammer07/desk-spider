@@ -14,6 +14,7 @@ import { TRUST_TIER_LABELS, trustTier } from '../shared/trust';
 import { renderLifeStory } from './lifeStory';
 import { buildFamilyForest, renderFamilyForest } from './familyTree';
 import { renderCredits } from './credits';
+import { MAX_SPIDERS } from '../shared/limits';
 import { renderFact, renderSpeciesScience } from './sciencePanel';
 import { PreviewStudio } from './preview3d';
 
@@ -168,7 +169,7 @@ function render(): void {
         <div class="col-right">
           <div class="card">
             <div class="header-bar" style="margin-bottom: 10px;">
-              <h3 class="section-title" style="margin: 0;">O‘rgimchaklar (<span id="pet-count">1</span>/6)</h3>
+              <h3 class="section-title" style="margin: 0;">O‘rgimchaklar (<span id="pet-count">1</span>/<span id="pet-max"></span>)</h3>
               <div style="display:flex;gap:6px;">
                 <button id="btn-add-pet">+ Yangi</button>
                 <button id="btn-del-pet" class="danger">O‘chirish</button>
@@ -381,7 +382,9 @@ function render(): void {
     : 'Overlayni Yashirish';
   document.getElementById('btn-pause')!.textContent = config.paused ? 'Davom Ettirish' : 'Pauza';
   (document.getElementById('btn-del-pet') as HTMLButtonElement).disabled = config.pets.length <= 1;
-  (document.getElementById('btn-add-pet') as HTMLButtonElement).disabled = config.pets.length >= 6;
+  document.getElementById('pet-max')!.textContent = String(MAX_SPIDERS);
+  (document.getElementById('btn-add-pet') as HTMLButtonElement).disabled =
+    config.pets.length + (config.eggs?.length ?? 0) >= MAX_SPIDERS;
 
   // Roster tabs
   const tabsEl = document.getElementById('roster-tabs')!;
@@ -674,7 +677,7 @@ function wireStaticEvents(): void {
   };
 
   document.getElementById('btn-add-pet')!.onclick = () => {
-    if (!config || config.pets.length >= 6) return;
+    if (!config || config.pets.length + (config.eggs?.length ?? 0) >= MAX_SPIDERS) return;
     const speciesOrder: SpiderSpeciesId[] = ['jumping', 'wolf', 'black_widow'];
     const sp = speciesOrder[config.pets.length % speciesOrder.length];
     const id = `pet-${Date.now()}`;

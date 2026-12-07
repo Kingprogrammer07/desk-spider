@@ -402,6 +402,10 @@ pub fn default_config_path() -> PathBuf {
     PathBuf::from("DeskSpiderPet_config.json")
 }
 
+/// At most this many spiders live at once; an unhatched egg sac holds a place too.
+/// Mirrors MAX_SPIDERS in src/shared/limits.ts.
+pub const MAX_SPIDERS: usize = 5;
+
 /// The Terrarium input allows 20; older or hand-edited configs are cut here.
 pub const MAX_PET_NAME_CHARS: usize = 40;
 
@@ -475,6 +479,18 @@ pub fn sanitize_config(mut cfg: AppConfig) -> AppConfig {
 pub fn merge_client_config(current: &AppConfig, incoming: AppConfig) -> AppConfig {
     let mut merged = incoming;
     merged.eggs = current.eggs.clone();
+    // New pets may only fill free places; spiders that already live here are never dropped.
+    let mut room = MAX_SPIDERS.saturating_sub(current.pets.len() + current.eggs.len());
+    merged.pets.retain(|p| {
+        if current.pets.iter().any(|c| c.id == p.id) {
+            return true;
+        }
+        if room == 0 {
+            return false;
+        }
+        room -= 1;
+        true
+    });
     merged.pets = merged
         .pets
         .into_iter()
@@ -686,8 +702,8 @@ pub fn lay_egg_sac(
     y_norm: f64,
     today_ymd: &str,
 ) -> Result<EggSacRecord, String> {
-    if cfg.pets.len() + cfg.eggs.len() >= 6 {
-        return Err("Terrarium to‘la (maksimal 6 ta o‘rgimchak va tuxum).".to_string());
+    if cfg.pets.len() + cfg.eggs.len() >= MAX_SPIDERS {
+        return Err(format!("Terrarium to‘la (bir vaqtda {MAX_SPIDERS} tagacha o‘rgimchak, tuxumlar ham hisobga kiradi)."));
     }
     let idx = cfg
         .pets
@@ -991,6 +1007,34 @@ mod tests {
         assert_eq!(pet.level, 1);
         assert!(pet.trust < 50.0);
         assert_eq!(pet.parent_id, None);
+    }
+
+    #[test]
+    fn the_terrarium_holds_at_most_five_spiders_without_dropping_existing_ones() {
+        let mut current = AppConfig::default();
+        for i in 2..=MAX_SPIDERS {
+            let mut p = PetProfile::default();
+            p.id = format!("pet-{i}");
+            current.pets.push(p);
+        }
+        let mut incoming = current.clone();
+        let mut extra = PetProfile::default();
+        extra.id = "pet-extra".to_string();
+        incoming.pets.push(extra);
+        let merged = merge_client_config(&current, incoming);
+        assert_eq!(merged.pets.len(), MAX_SPIDERS);
+        assert!(merged.pets.iter().all(|p| p.id != "pet-extra"));
+
+        // A config that already had six (older limit) keeps all six
+        let mut legacy = current.clone();
+        let mut sixth = PetProfile::default();
+        sixth.id = "pet-6".to_string();
+        legacy.pets.push(sixth);
+        assert_eq!(merge_client_config(&legacy, legacy.clone()).pets.len(), 6);
+        let mother = legacy.pets[0].id.clone();
+        let mut full = legacy.clone();
+        full.sandbox_growth = true;
+        assert!(lay_egg_sac(&mut full, &mother, 0.5, 0.5, "2026-12-07").is_err());
     }
 
     #[test]

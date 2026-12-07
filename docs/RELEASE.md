@@ -1,7 +1,8 @@
 # Microsoft Store relizi: tayyorgarlik ro‘yxati
 
-Holat (2026-12-07): kod tayyor, lekin **litsenziya** va **kod imzolash** hal qilinmaguncha
-pullik relizga chiqarib bo‘lmaydi. Quyidagi bandlar tartib bilan bajariladi.
+Holat (2026-12-07): ilova hozircha **bepul** chiqadi (raqib ilovasi sotib olinmaydi).
+Bepul, reklamasiz tarqatishda CC BY-NC model ham ishlatilishi mumkin; pullik versiyaga
+o‘tishdan oldin 1-bo‘limdagi litsenziyalar hal qilinishi shart. Kod imzolash har holda kerak.
 
 ## 1. Litsenziyalar (bloklovchi)
 
