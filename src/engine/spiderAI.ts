@@ -22,6 +22,7 @@ import {
   scoreActivities,
   traitScale,
 } from './activityPlanner';
+import { type Neighbor, avoidanceDirection, personalRadius, targetTaken } from './crowding';
 import { type Rect, focusZone, insideRect, nearestExit } from './focusZone';
 import type { Vec3 } from './ikGait';
 import { CALLABLE_TRUST, RIDE_CURSOR_TRUST } from '../shared/trust';
@@ -194,6 +195,8 @@ export class SpiderBrain {
   /** What the user is doing (fed by the overlay): 0-1 focus and seconds since last input. */
   private userFocus = 0;
   private userIdleSec = 0;
+  /** The other spiders this frame, so this one walks around them (see crowding.ts). */
+  private neighbors: Neighbor[] = [];
   /** While the user types: the window they type in, which the spider keeps out of. */
   private avoidZone: Rect | null = null;
   /** Where it usually rests (drifts slowly while it rests): the centre of its ground when it has no web. */
@@ -228,6 +231,16 @@ export class SpiderBrain {
    * Called by the overlay every frame. After a long break (>= 5 min idle) a trusting
    * spider welcomes the user back when activity resumes.
    */
+  /** Called by the overlay every frame with every other spider's position. */
+  setNeighbors(neighbors: Neighbor[]): void {
+    this.neighbors = neighbors;
+  }
+
+  /** This spider's personal space in px, for the other spiders' `setNeighbors`. */
+  get personalSpace(): number {
+    return personalRadius(this.pet.scale);
+  }
+
   setUserActivity(focus: number, idleSec: number): void {
     const wasAway = this.userIdleSec >= 300;
     this.userFocus = Number.isFinite(focus) ? Math.max(0, Math.min(1, focus)) : 0;
@@ -1346,17 +1359,33 @@ export class SpiderBrain {
     'CURL_SLEEP',
   ]);
 
+  /**
+   * States where a spider deliberately ignores the others: squaring up to one, riding the
+   * cursor, laying silk lines, or hanging on a thread.
+   */
+  private static readonly IGNORE_CROWD_STATES: ReadonlySet<SpiderState> = new Set<SpiderState>([
+    'THREAT_DISPLAY',
+    'RIDE_CURSOR',
+    'WEAVE_WEB',
+    'RAPPEL',
+    'POUNCE',
+  ]);
+
   private steerToward(tx: number, ty: number, speed: number, dt: number): void {
     const dx = tx - this.pos.x;
     const dy = ty - this.pos.y;
     const dist = Math.hypot(dx, dy);
-    if (dist < 1.5) {
+    const avoid = this.neighbors.length > 0 && !SpiderBrain.IGNORE_CROWD_STATES.has(this.state);
+    const radius = this.personalSpace;
+    // Arrived, or the spot is taken by another spider and we are at its edge: stand still.
+    if (dist < 1.5 || (avoid && dist < radius * 2.5 && targetTaken(tx, ty, radius, this.neighbors))) {
       this.vel.x = 0;
       this.vel.y = 0;
       this.roll *= 0.85;
       return;
     }
-    const desiredHeading = Math.atan2(dy, dx);
+    const dir = avoid ? avoidanceDirection(this.pos.x, this.pos.y, radius, tx, ty, this.neighbors) : null;
+    const desiredHeading = dir ? Math.atan2(dir.y, dir.x) : Math.atan2(dy, dx);
     const turnDiff = normalizeAngle(desiredHeading - this.heading);
     this.heading = lerpAngle(this.heading, desiredHeading, Math.min(1, dt * 9.5));
     // Subtle natural lean into turns

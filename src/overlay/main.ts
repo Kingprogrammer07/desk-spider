@@ -756,8 +756,16 @@ async function init(): Promise<void> {
       }
       lastIdleSec = userActivity.idleSec;
       const focus = config.focusMode ? userActivity.focus : 0;
+      // Where every spider stands at the start of this frame, so each walks around the others.
+      const crowd = [...brains.entries()].map(([id, e]) => ({
+        id,
+        x: e.brain.pos.x,
+        y: e.brain.pos.y,
+        radius: e.brain.personalSpace,
+      }));
 
       for (const [petId, entry] of brains.entries()) {
+        entry.brain.setNeighbors(crowd.filter((c) => c.id !== petId));
         // Gentle passive cursor stroke detection when moving slowly over a spider
         if (interactiveMode === 'passive') {
           const distCursor = Math.hypot(cursorWorld.x - entry.brain.pos.x, cursorWorld.y - entry.brain.pos.y);
