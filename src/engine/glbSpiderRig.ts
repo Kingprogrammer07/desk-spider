@@ -47,6 +47,56 @@ export function selectSpiderAnimationClip(options: SpiderRigSyncOptions = {}): G
   return 'Idle';
 }
 
+/** A root-level bone turned further than this from the Idle pose tips the whole body over. */
+const UPRIGHT_TOLERANCE_RAD = THREE.MathUtils.degToRad(45);
+
+/**
+ * Keeps every clip upright like `Idle`. Some imported rigs (the wolf spider) carry a body
+ * orientation in their action clips that is 90 degrees off, so the spider walks standing
+ * on its side. For the skeleton's top-level bones and their direct children, a rotation
+ * track whose first key strays more than 45 degrees from Idle is replaced by Idle's
+ * constant orientation; leg and body animation below them is untouched.
+ * Returns the clips to use (corrected copies where needed) and the names of fixed tracks.
+ */
+export function keepClipsUpright(
+  clips: readonly THREE.AnimationClip[],
+  carrierBones: ReadonlySet<string>,
+  idleName = 'Idle',
+): { clips: THREE.AnimationClip[]; fixed: string[] } {
+  const idle = clips.find((c) => c.name === idleName);
+  if (!idle) return { clips: [...clips], fixed: [] };
+  const firstQuat = (track: THREE.KeyframeTrack) =>
+    new THREE.Quaternion(track.values[0], track.values[1], track.values[2], track.values[3]);
+  const fixed: string[] = [];
+  const out = clips.map((clip) => {
+    if (clip === idle) return clip;
+    let changed = false;
+    const tracks = clip.tracks.map((track) => {
+      const [bone, property] = track.name.split('.');
+      if (property !== 'quaternion' || !carrierBones.has(bone)) return track;
+      const idleTrack = idle.tracks.find((t) => t.name === track.name);
+      if (!idleTrack || firstQuat(track).angleTo(firstQuat(idleTrack)) <= UPRIGHT_TOLERANCE_RAD) return track;
+      changed = true;
+      fixed.push(`${clip.name}:${track.name}`);
+      return new THREE.QuaternionKeyframeTrack(track.name, [0], Array.from(idleTrack.values.slice(0, 4)));
+    });
+    return changed ? new THREE.AnimationClip(clip.name, clip.duration, tracks) : clip;
+  });
+  return { clips: out, fixed };
+}
+
+/** Top-level bones of a skeleton and their direct children: the bones that carry body orientation. */
+function orientationCarrierBones(root: THREE.Object3D): Set<string> {
+  const names = new Set<string>();
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Bone && !(obj.parent instanceof THREE.Bone)) {
+      names.add(obj.name);
+      for (const child of obj.children) if (child instanceof THREE.Bone) names.add(child.name);
+    }
+  });
+  return names;
+}
+
 export class GlbSpiderRig implements SpiderRigLike {
   readonly root = new THREE.Group();
   readonly spec: SpeciesSpec;
@@ -116,6 +166,7 @@ export class GlbSpiderRig implements SpiderRigLike {
 
     this.glbPivot.add(alignGroup);
     this.mixer = new THREE.AnimationMixer(cloned);
+    const { clips } = keepClipsUpright(gltf.animations, orientationCarrierBones(cloned));
 
     for (const clipName of [
       'Idle',
@@ -125,7 +176,7 @@ export class GlbSpiderRig implements SpiderRigLike {
       'HappyDance',
       'CurlSleep',
     ] as GlbAnimState[]) {
-      const clip = THREE.AnimationClip.findByName(gltf.animations, clipName);
+      const clip = THREE.AnimationClip.findByName(clips, clipName);
       if (!clip) continue;
       const action = this.mixer.clipAction(clip);
       if (clipName === 'Pounce') {
