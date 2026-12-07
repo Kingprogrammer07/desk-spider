@@ -553,3 +553,9 @@ input[type="range"] {
   display: block;
   color: var(--muted);
 }
+
+.badge-chip.trust {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.4);
+  color: #93c5fd;
+}

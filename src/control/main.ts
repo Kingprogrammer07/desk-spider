@@ -95,6 +95,7 @@ function render(): void {
               <span id="badge-stage" class="badge-chip"></span>
               <span id="badge-mood" class="badge-chip mood"></span>
               <span id="badge-streak" class="badge-chip streak"></span>
+              <span id="badge-trust" class="badge-chip trust" title="Ishonch bosqichi"></span>
             </div>
             <p id="preview-desc" class="brand-sub"></p>
 
@@ -271,7 +272,8 @@ function render(): void {
   (document.getElementById('fill-trust') as HTMLElement).style.width = `${trust}%`;
   document.getElementById('val-hunger')!.textContent = `${hunger}%`;
   document.getElementById('val-affection')!.textContent = `${affection}%`;
-  document.getElementById('val-trust')!.textContent = `${trust}% · ${TRUST_TIER_LABELS[trustTier(trust)]}`;
+  document.getElementById('val-trust')!.textContent = `${trust}%`;
+  document.getElementById('badge-trust')!.textContent = TRUST_TIER_LABELS[trustTier(trust)];
 
   const pillsEl = document.getElementById('ritual-pills')!;
   const daily = pet.daily ?? {
