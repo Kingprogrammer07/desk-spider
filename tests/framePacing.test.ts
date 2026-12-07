@@ -22,6 +22,23 @@ describe('frame pacing', () => {
     for (const hz of [60, 240]) expect(Math.round(framesPerSecond(hz, CALM_FPS))).toBe(30);
   });
 
+  it('time steps add up to real time on any refresh rate', () => {
+    for (const hz of [60, 144, 165, 240]) {
+      const pacer = new FramePacer();
+      let sum = 0;
+      let last = 0;
+      for (let i = 0; i <= hz * 3; i++) {
+        const now = (i * 1000) / hz;
+        const step = pacer.tick(now, ACTIVE_FPS);
+        if (step !== null && i > 0) {
+          sum += step;
+          last = now;
+        }
+      }
+      expect(sum).toBeCloseTo(last / 1000, 6);
+    }
+  });
+
   it('reports the real time step and recovers from a stall', () => {
     const pacer = new FramePacer();
     pacer.tick(0, 60);

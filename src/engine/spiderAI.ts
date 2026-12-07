@@ -133,6 +133,14 @@ function normalizeAngle(a: number): number {
   return a;
 }
 
+/**
+ * Fraction to close per step for an easing written as "close `rate` of the gap each
+ * 60 fps frame", so it settles at the same speed at 30, 60 or 240 fps.
+ */
+function perFrame(rate: number, dt: number): number {
+  return 1 - Math.pow(1 - rate, dt * 60);
+}
+
 function lerpAngle(current: number, target: number, factor: number): number {
   const diff = normalizeAngle(target - current);
   return normalizeAngle(current + diff * factor);
@@ -227,10 +235,6 @@ export class SpiderBrain {
     this.pickRandomWanderTarget(1600, 900);
   }
 
-  /**
-   * Called by the overlay every frame. After a long break (>= 5 min idle) a trusting
-   * spider welcomes the user back when activity resumes.
-   */
   /** Called by the overlay every frame with every other spider's position. */
   setNeighbors(neighbors: Neighbor[]): void {
     this.neighbors = neighbors;
@@ -241,6 +245,10 @@ export class SpiderBrain {
     return personalRadius(this.pet.scale);
   }
 
+  /**
+   * Called by the overlay every frame. After a long break (>= 5 min idle) a trusting
+   * spider welcomes the user back when activity resumes.
+   */
   setUserActivity(focus: number, idleSec: number): void {
     const wasAway = this.userIdleSec >= 300;
     this.userFocus = Number.isFinite(focus) ? Math.max(0, Math.min(1, focus)) : 0;
@@ -538,7 +546,8 @@ export class SpiderBrain {
     callbacks: SpiderCallbacks = {},
     eggs: EggSacRecord[] = [],
   ): void {
-    const safeDt = Math.min(0.033, Math.max(0.001, dt));
+    // Up to 25 fps worth of step: the overlay runs at 30 fps when calm (see framePacing).
+    const safeDt = Math.min(0.04, Math.max(0.001, dt));
     this.timeSec += safeDt;
     this.fullness = Math.max(0.05, this.fullness - safeDt * 0.012 * traitScale(this.traits.appetite, 0.4));
     this.stateTimer -= safeDt;
@@ -745,15 +754,15 @@ export class SpiderBrain {
       case 'IDLE_BREATHE': {
         this.vel.x = 0;
         this.vel.y = 0;
-        this.pos.z += (0 - this.pos.z) * 0.15;
-        this.pitch *= 0.85;
-        this.roll *= 0.85;
+        this.pos.z += (0 - this.pos.z) * perFrame(0.15, safeDt);
+        this.pitch *= 1 - perFrame(0.15, safeDt);
+        this.roll *= 1 - perFrame(0.15, safeDt);
         if (distToCursor < 320) {
           const lookAngle = Math.atan2(cursor.y - this.pos.y, cursor.x - this.pos.x);
           this.heading = lerpAngle(this.heading, lookAngle, safeDt * 2.5);
           this.headTilt = Math.sin(this.timeSec * 2.2) * (this.spec.id === 'jumping' ? 0.16 : 0.05);
         } else {
-          this.headTilt *= 0.9;
+          this.headTilt *= 1 - perFrame(0.10, safeDt);
         }
         if (this.stateTimer <= 0) {
           this.chooseNextActivity(world, webs, cursor, config, eggs);
@@ -787,7 +796,7 @@ export class SpiderBrain {
           this.state === 'FLEE'
             ? this.spec.runSpeed * 1.15
             : this.spec.walkSpeed * this.pet.scale * traitScale(this.traits.laziness, -0.15);
-        this.pos.z += (0 - this.pos.z) * 0.2;
+        this.pos.z += (0 - this.pos.z) * perFrame(0.2, safeDt);
         this.steerToward(this.targetPos.x, this.targetPos.y, desiredSpeed, safeDt);
         const rem = Math.hypot(this.targetPos.x - this.pos.x, this.targetPos.y - this.pos.y);
         if (this.pendingWeaveSite && rem < WEAVE_ARRIVE_RADIUS) {
@@ -821,7 +830,7 @@ export class SpiderBrain {
           this.transitionTo('WANDER', 2.5);
           break;
         }
-        this.pos.z += (2.5 - this.pos.z) * 0.15;
+        this.pos.z += (2.5 - this.pos.z) * perFrame(0.15, safeDt);
         this.steerToward(this.targetPos.x, this.targetPos.y, this.spec.walkSpeed * 0.9, safeDt);
         const rem = Math.hypot(this.targetPos.x - this.pos.x, this.targetPos.y - this.pos.y);
         if (rem < 16) {
@@ -845,16 +854,16 @@ export class SpiderBrain {
         }
         const phase = this.stateTimer;
         if (phase > 2.2) {
-          this.pos.z += (-14 - this.pos.z) * 0.18;
+          this.pos.z += (-14 - this.pos.z) * perFrame(0.18, safeDt);
           this.steerToward(this.activePeek.hideX, this.activePeek.hideY, this.spec.walkSpeed, safeDt);
         } else if (phase > 0.6) {
-          this.pos.z += (-12 - this.pos.z) * 0.12;
+          this.pos.z += (-12 - this.pos.z) * perFrame(0.12, safeDt);
           const peekX = (this.activePeek.hideX + this.activePeek.edgeX) * 0.5;
           const peekY = (this.activePeek.hideY + this.activePeek.edgeY) * 0.5;
           this.steerToward(peekX, peekY, this.spec.walkSpeed * 0.5, safeDt);
           this.heading = lerpAngle(this.heading, this.activePeek.peekHeading, safeDt * 4);
         } else {
-          this.pos.z += (0 - this.pos.z) * 0.2;
+          this.pos.z += (0 - this.pos.z) * perFrame(0.2, safeDt);
           this.steerToward(this.activePeek.edgeX, this.activePeek.edgeY, this.spec.walkSpeed, safeDt);
         }
         if (this.stateTimer <= 0) {
@@ -868,7 +877,7 @@ export class SpiderBrain {
         crouching = true;
         const creepDist = Math.hypot(this.targetPos.x - this.pos.x, this.targetPos.y - this.pos.y);
         const desiredSpeed = mode === 'laser' ? this.spec.runSpeed : this.spec.walkSpeed * 0.68;
-        this.pos.z += (-1.5 - this.pos.z) * 0.2;
+        this.pos.z += (-1.5 - this.pos.z) * perFrame(0.2, safeDt);
         this.steerToward(this.targetPos.x, this.targetPos.y, desiredSpeed, safeDt);
 
         if (creepDist < 28 || this.stateTimer <= 0) {
@@ -1064,7 +1073,7 @@ export class SpiderBrain {
         happyDance = true;
         this.vel.x = 0;
         this.vel.y = 0;
-        this.pos.z += (0 - this.pos.z) * 0.2;
+        this.pos.z += (0 - this.pos.z) * perFrame(0.2, safeDt);
         const lookA = Math.atan2(cursor.y - this.pos.y, cursor.x - this.pos.x);
         this.heading = lerpAngle(this.heading, lookA, safeDt * 6);
         this.headTilt = 0.18;
@@ -1108,7 +1117,7 @@ export class SpiderBrain {
           this.transitionTo('WANDER', 3.0);
           break;
         }
-        this.pos.z += (3 - this.pos.z) * 0.2;
+        this.pos.z += (3 - this.pos.z) * perFrame(0.2, safeDt);
         if (gap > 4) {
           this.steerToward(seatX, seatY, Math.max(this.spec.runSpeed * 1.4, cursorSpeed * 1.2), safeDt);
         } else {
@@ -1152,7 +1161,7 @@ export class SpiderBrain {
         sleeping = true;
         this.vel.x = 0;
         this.vel.y = 0;
-        this.pos.z += (0 - this.pos.z) * 0.2;
+        this.pos.z += (0 - this.pos.z) * perFrame(0.2, safeDt);
         if (this.stateTimer <= 0 || (this.pet.hunger ?? 70) >= 60) {
           this.chooseNextActivity(world, webs, cursor, config, eggs);
         }
@@ -1369,6 +1378,13 @@ export class SpiderBrain {
     'WEAVE_WEB',
     'RAPPEL',
     'POUNCE',
+    // Running from the cursor, closing in on prey, or following a window edge: stopping or
+    // swerving for a neighbour there would look broken (frozen, prey lost, off the ledge).
+    'FLEE',
+    'STALK',
+    'HUNT_PREY',
+    'CLIMB_WINDOW',
+    'PEEK_BEHIND',
   ]);
 
   private steerToward(tx: number, ty: number, speed: number, dt: number): void {
@@ -1381,7 +1397,7 @@ export class SpiderBrain {
     if (dist < 1.5 || (avoid && dist < radius * 2.5 && targetTaken(tx, ty, radius, this.neighbors))) {
       this.vel.x = 0;
       this.vel.y = 0;
-      this.roll *= 0.85;
+      this.roll *= 1 - perFrame(0.15, dt);
       return;
     }
     const dir = avoid ? avoidanceDirection(this.pos.x, this.pos.y, radius, tx, ty, this.neighbors) : null;

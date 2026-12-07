@@ -4,7 +4,8 @@ import * as THREE from 'three';
  * Desk shadows drawn only where something casts one. The overlay used to receive shadows
  * on one plane covering the whole desktop, so every pixel of a 2560x1440 screen ran the
  * soft-shadow lookup every frame (mostly on the integrated GPU) just to darken the few
- * spots under the spiders. Now each caster gets a small shadow-receiving square under it.
+ * spots under the spiders. Now each caster gets a small shadow-receiving square under it
+ * (overlapping squares are merged, so no pixel is shaded twice).
  */
 export interface ShadowCaster {
   x: number;
@@ -39,6 +40,49 @@ export function patchFor(c: ShadowCaster, drift: { x: number; y: number }): Shad
   };
 }
 
+/** Axis-aligned area a shadow square (or several merged ones) covers. */
+export interface PatchRect {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+/**
+ * Joins overlapping patches into their bounding rectangles until none overlap. Two
+ * overlapping receivers would each draw the same shadow pixels and darken them twice.
+ */
+export function mergePatches(patches: readonly ShadowPatch[]): PatchRect[] {
+  const rects: PatchRect[] = patches.map((p) => ({
+    minX: p.cx - p.side / 2,
+    minY: p.cy - p.side / 2,
+    maxX: p.cx + p.side / 2,
+    maxY: p.cy + p.side / 2,
+  }));
+  let merged = true;
+  while (merged) {
+    merged = false;
+    for (let i = 0; i < rects.length && !merged; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        const a = rects[i];
+        const b = rects[j];
+        if (a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY) {
+          rects[i] = {
+            minX: Math.min(a.minX, b.minX),
+            minY: Math.min(a.minY, b.minY),
+            maxX: Math.max(a.maxX, b.maxX),
+            maxY: Math.max(a.maxY, b.maxY),
+          };
+          rects.splice(j, 1);
+          merged = true;
+          break;
+        }
+      }
+    }
+  }
+  return rects;
+}
+
 /** Shadow drift per unit height for a directional light at `light` aimed at `target`. */
 export function shadowDrift(light: THREE.Vector3, target: THREE.Vector3): { x: number; y: number } {
   const dz = Math.max(1e-3, light.z - target.z);
@@ -56,9 +100,6 @@ export class ShadowPatches {
     opacity: number,
   ) {
     this.mat = new THREE.ShadowMaterial({ opacity });
-    // Overlapping squares are coplanar: the strict depth test lets only the first one draw
-    // a given pixel, so two nearby spiders do not darken the shadow twice.
-    this.mat.depthFunc = THREE.LessDepth;
   }
 
   setLight(light: THREE.Vector3, target: THREE.Vector3): void {
@@ -66,7 +107,8 @@ export class ShadowPatches {
   }
 
   update(casters: readonly ShadowCaster[]): void {
-    while (this.pool.length < casters.length) {
+    const rects = mergePatches(casters.map((c) => patchFor(c, this.drift)));
+    while (this.pool.length < rects.length) {
       const mesh = new THREE.Mesh(this.geo, this.mat);
       mesh.receiveShadow = true;
       mesh.renderOrder = -5;
@@ -74,12 +116,11 @@ export class ShadowPatches {
       this.pool.push(mesh);
     }
     this.pool.forEach((mesh, i) => {
-      const c = casters[i];
-      mesh.visible = c !== undefined;
-      if (!c) return;
-      const p = patchFor(c, this.drift);
-      mesh.position.set(p.cx, p.cy, 0);
-      mesh.scale.set(p.side, p.side, 1);
+      const r = rects[i];
+      mesh.visible = r !== undefined;
+      if (!r) return;
+      mesh.position.set((r.minX + r.maxX) / 2, (r.minY + r.maxY) / 2, 0);
+      mesh.scale.set(r.maxX - r.minX, r.maxY - r.minY, 1);
     });
   }
 

@@ -13,20 +13,26 @@ export const PAUSED_FPS = 4;
 const JITTER_MS = 2;
 
 export class FramePacer {
-  private lastMs: number | null = null;
+  /** Slot on the fps grid of the last frame that ran (decides when the next may run). */
+  private gridMs: number | null = null;
+  /** When the last frame actually ran (for the real time step). */
+  private ranMs = 0;
 
   /** Seconds since the previous frame that ran, or null when this callback should be skipped. */
   tick(nowMs: number, fps: number): number | null {
     const interval = 1000 / Math.max(1, fps);
-    if (this.lastMs === null) {
-      this.lastMs = nowMs;
+    if (this.gridMs === null) {
+      this.gridMs = nowMs;
+      this.ranMs = nowMs;
       return interval / 1000;
     }
-    const elapsed = nowMs - this.lastMs;
-    if (elapsed < interval - JITTER_MS) return null;
+    const sinceSlot = nowMs - this.gridMs;
+    if (sinceSlot < interval - JITTER_MS) return null;
     // Advance on the fps grid (not to `nowMs`) so the average rate stays on target even
     // when the refresh rate is not a multiple of it; resync after a long stall.
-    this.lastMs = elapsed > interval * 3 ? nowMs : this.lastMs + interval;
-    return elapsed / 1000;
+    this.gridMs = sinceSlot > interval * 3 ? nowMs : this.gridMs + interval;
+    const step = (nowMs - this.ranMs) / 1000;
+    this.ranMs = nowMs;
+    return step;
   }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { patchFor, shadowDrift } from '../src/overlay/shadowPatches';
+import { mergePatches, patchFor, shadowDrift } from '../src/overlay/shadowPatches';
 
 describe('shadow patches', () => {
   const drift = shadowDrift(new THREE.Vector3(1060, 820, 680), new THREE.Vector3(855, 480, 0));
@@ -30,5 +30,25 @@ describe('shadow patches', () => {
   it('is far smaller than the whole screen it replaces', () => {
     const p = patchFor({ x: 0, y: 0, z: 20, size: 32 * 2 * 2.2 }, drift);
     expect(p.side * p.side * 5).toBeLessThan(0.1 * 2560 * 1440);
+  });
+
+  it('merges overlapping squares so no shadow pixel is drawn twice', () => {
+    const rects = mergePatches([
+      { cx: 100, cy: 100, side: 80 },
+      { cx: 150, cy: 110, side: 80 },
+      { cx: 600, cy: 600, side: 80 },
+      { cx: 205, cy: 100, side: 40 },
+    ]);
+    expect(rects).toHaveLength(2);
+    const joined = rects.find((r) => r.minX === 60)!;
+    expect(joined).toEqual({ minX: 60, minY: 60, maxX: 225, maxY: 150 });
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        const a = rects[i];
+        const b = rects[j];
+        expect(a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY).toBe(false);
+      }
+    }
+    expect(mergePatches([])).toEqual([]);
   });
 });

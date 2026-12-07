@@ -65,6 +65,7 @@ function ensureStudio(): void {
 }
 
 document.addEventListener('visibilitychange', ensureStudio);
+window.addEventListener('focus', ensureStudio);
 
 /** Language the static layout was built in; a switch rebuilds it. */
 let renderedLang = '';
@@ -622,6 +623,7 @@ function wireStaticEvents(): void {
   };
   const photoBtn = document.getElementById('btn-photo') as HTMLButtonElement;
   photoBtn.onclick = async () => {
+    ensureStudio();
     if (!studio || photoBusy) return; // double-click guard
     photoBusy = true;
     photoBtn.disabled = true;

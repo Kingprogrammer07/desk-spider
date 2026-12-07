@@ -681,6 +681,8 @@ async function init(): Promise<void> {
   const pacer = new FramePacer();
   /** Last frame had nothing moving and no cursor near a spider: run at CALM_FPS. */
   let sceneCalm = false;
+  /** The resting (paused / fullscreen) scene has been drawn and needs no redraw. */
+  let restingDrawn = false;
   let laserPlayAccumSec = 0;
   let calmHoverAccumSec = 0;
 
@@ -689,7 +691,10 @@ async function init(): Promise<void> {
     const resting = config.paused || (config.hideOnFullscreen && latestSnap.fullscreenActive);
     const step = pacer.tick(nowMs, resting ? PAUSED_FPS : sceneCalm ? CALM_FPS : ACTIVE_FPS);
     if (step === null) return;
-    const dt = Math.min(0.033, Math.max(0.001, step));
+    // Nothing moves while resting: draw the frozen scene once, then just keep polling.
+    if (resting && restingDrawn) return;
+    restingDrawn = resting;
+    const dt = Math.min(0.05, Math.max(0.001, step));
 
     if (!resting) {
       const cursorWorld = {
