@@ -18,6 +18,8 @@ export class PreviewStudio {
   private animId = 0;
   private time = 0;
   private happyBurstUntil = 0;
+  private baseMat: THREE.MeshStandardMaterial | null = null;
+  private ringMat: THREE.MeshBasicMaterial | null = null;
   /** A slow turntable: 30 fps looks the same and costs half (or 1/8 on a 240 Hz screen). */
   private readonly pacer = new FramePacer();
 
@@ -66,6 +68,7 @@ export class PreviewStudio {
       roughness: 0.9,
       metalness: 0.08,
     });
+    this.baseMat = baseMat;
     const baseDisc = new THREE.Mesh(baseGeo, baseMat);
     baseDisc.receiveShadow = true;
     baseDisc.position.set(0, 0, -0.5);
@@ -76,6 +79,8 @@ export class PreviewStudio {
       color: 0x2a313c,
       side: THREE.DoubleSide,
     });
+    this.ringMat = ringMat;
+    this.refreshPalette();
     const ring = new THREE.Mesh(ringGeo, ringMat);
     ring.position.set(0, 0, -0.3);
     this.scene.add(ring);
@@ -130,6 +135,14 @@ export class PreviewStudio {
       this.scene.add(this.rig.root);
     }
     this.rig?.setGrowthScale(Math.min(1.55, Math.max(0.75, pet.scale)));
+  }
+
+  /** Pedestal colours follow the Terrarium theme (CSS tokens --pedestal, --pedestal-ring). */
+  refreshPalette(): void {
+    const css = getComputedStyle(document.documentElement);
+    const read = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
+    this.baseMat?.color.set(read('--pedestal', '#151921'));
+    this.ringMat?.color.set(read('--pedestal-ring', '#2a313c'));
   }
 
   private loop = (nowMs: number): void => {

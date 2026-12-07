@@ -11,11 +11,14 @@ import { renderCredits } from './credits';
 import { MAX_SPIDERS } from '../shared/limits';
 import { renderFact, renderSpeciesScience } from './sciencePanel';
 import { assistantCardHtml, renderAssistantState, wireAssistantCard } from './assistantPanel';
+import { CUTE_TINTS, isCuteTint } from '../shared/tints';
+import { THEMES, applyTheme, isTheme, savedTheme } from './theme';
 import { aiCardHtml, renderAiCard, wireAiCard } from './aiChatPanel';
 import type { AssistantSnapshot } from '../engine/assistantTimers';
 import { PreviewStudio } from './preview3d';
 
 const appEl = document.getElementById('app')!;
+applyTheme(savedTheme(window.localStorage), window.localStorage);
 
 let config: AppConfig | null = null;
 let selectedPetId = '';
@@ -28,7 +31,6 @@ let albumCount = 0;
 let photoBusy = false;
 let assistantState: AssistantSnapshot | null = null;
 
-const SWATCHES = ['#d97706', '#10b981', '#dc2626', '#cbd5e1', '#b45309'];
 
 function todayYmdLocal(): string {
   const d = new Date();
@@ -168,7 +170,7 @@ function render(): void {
               <button id="btn-hide-overlay"></button>
               <button id="btn-pause"></button>
             </div>
-            <p id="ui-notice" class="brand-sub" style="margin-top:8px;min-height:16px;color:#fbbf24;"></p>
+            <p id="ui-notice" class="brand-sub" style="margin-top:8px;min-height:16px;color:var(--accent-text);"></p>
           </div>
         </div>
 
@@ -272,6 +274,12 @@ function render(): void {
             <select id="sel-language" aria-label="${t('section.language')}">
               ${LANGS.map((l) => `<option value="${l}">${LANG_NAMES[l]}</option>`).join('')}
             </select>
+            <div class="field" style="margin-top:10px;">
+              <label for="sel-theme">${t('theme.title')}</label>
+              <select id="sel-theme">
+                ${THEMES.map((th) => `<option value="${th}">${t(`theme.${th}`)}</option>`).join('')}
+              </select>
+            </div>
           </div>
 
           <div class="card">
@@ -446,12 +454,23 @@ function render(): void {
 
   const swatchesEl = document.getElementById('swatches')!;
   swatchesEl.innerHTML = '';
-  for (const hex of SWATCHES) {
+  // First the natural coat (the species' own colours), then the pastel coats.
+  const naturalHex = SPIDER_SPECIES[pet.species].accentColorHex;
+  const coats = [
+    { hex: naturalHex, label: t('tint.natural'), natural: true },
+    ...CUTE_TINTS.map((c) => ({ hex: c.hex, label: t(`tint.${c.key}`), natural: false })),
+  ];
+  for (const coat of coats) {
+    const selected = coat.natural ? !isCuteTint(pet.tintHex) : pet.tintHex.toLowerCase() === coat.hex;
     const sw = document.createElement('button');
-    sw.className = `swatch ${pet.tintHex.toLowerCase() === hex ? 'selected' : ''}`;
-    sw.style.background = hex;
+    sw.type = 'button';
+    sw.className = `swatch${coat.natural ? ' natural' : ''}${selected ? ' selected' : ''}`;
+    sw.style.background = coat.hex;
+    sw.title = coat.label;
+    sw.setAttribute('aria-label', coat.label);
+    sw.setAttribute('aria-pressed', String(selected));
     sw.onclick = () => {
-      pet.tintHex = hex;
+      pet.tintHex = coat.hex;
       queueSave({ ...config! });
       render();
     };
@@ -749,7 +768,8 @@ function wireStaticEvents(): void {
     const pet = getSelectedPet();
     const sp = (e.target as HTMLSelectElement).value as SpiderSpeciesId;
     pet.species = sp;
-    pet.tintHex = SPIDER_SPECIES[sp].accentColorHex;
+    // A pastel coat stays with the spider; the natural look follows the new species.
+    if (!isCuteTint(pet.tintHex)) pet.tintHex = SPIDER_SPECIES[sp].accentColorHex;
     queueSave({ ...config });
     render();
   });
@@ -761,6 +781,14 @@ function wireStaticEvents(): void {
     document.getElementById('lbl-scale')!.textContent = `${pet.scale.toFixed(2)}x`;
     studio?.setPet(pet);
     queueSave({ ...config });
+  });
+
+  const themeSelect = document.getElementById('sel-theme') as HTMLSelectElement;
+  themeSelect.value = document.documentElement.dataset.theme ?? 'light';
+  themeSelect.addEventListener('change', () => {
+    if (!isTheme(themeSelect.value)) return;
+    applyTheme(themeSelect.value, window.localStorage);
+    studio?.refreshPalette();
   });
 
   document.getElementById('sel-language')!.addEventListener('change', (e) => {

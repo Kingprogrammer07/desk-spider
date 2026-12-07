@@ -1,3 +1,4 @@
+import { CUTE_TINT_STRENGTH, isCuteTint } from '../shared/tints';
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
@@ -100,6 +101,7 @@ function orientationCarrierBones(root: THREE.Object3D): Set<string> {
 export class GlbSpiderRig implements SpiderRigLike {
   readonly root = new THREE.Group();
   readonly spec: SpeciesSpec;
+  private readonly tintHex: string | undefined;
   readonly scheduler: StepScheduler;
   readonly procedural: SpiderRig;
 
@@ -120,6 +122,7 @@ export class GlbSpiderRig implements SpiderRigLike {
     modelUrl = `/models/${spec.id}.glb`,
   ) {
     this.spec = spec;
+    this.tintHex = tintHex;
     this.procedural = new SpiderRig(spec, initialPos, initialHeading, tintHex);
     this.scheduler = this.procedural.scheduler;
     this.root.add(this.procedural.root);
@@ -129,11 +132,48 @@ export class GlbSpiderRig implements SpiderRigLike {
     void this.initGlb(modelUrl);
   }
 
+  /** Per-spider materials made for a pastel coat (the loaded model's own are shared). */
+  private readonly ownMaterials: THREE.Material[] = [];
+
+  /**
+   * Gives the model a pastel coat: its texture colour is blended toward `tintHex`, keeping
+   * the light/dark pattern of the texture so legs, joints and markings still read.
+   */
+  private applyCuteTint(root: THREE.Object3D, tintHex: string): void {
+    const tint = new THREE.Color(tintHex);
+    const recolor = (mat: THREE.Material): THREE.Material => {
+      if (!(mat instanceof THREE.MeshStandardMaterial)) return mat;
+      const own = mat.clone();
+      own.onBeforeCompile = (shader) => {
+        shader.uniforms.uCuteTint = { value: tint };
+        shader.uniforms.uCuteTintStrength = { value: CUTE_TINT_STRENGTH };
+        shader.fragmentShader = shader.fragmentShader
+          .replace('void main() {', 'uniform vec3 uCuteTint;\nuniform float uCuteTintStrength;\nvoid main() {')
+          .replace(
+            '#include <map_fragment>',
+            [
+              '#include <map_fragment>',
+              'float cuteLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));',
+              'diffuseColor.rgb = mix(diffuseColor.rgb, uCuteTint * (0.78 + 0.55 * cuteLum), uCuteTintStrength);',
+            ].join('\n'),
+          );
+      };
+      own.customProgramCacheKey = () => 'cute-tint';
+      this.ownMaterials.push(own);
+      return own;
+    };
+    root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      obj.material = Array.isArray(obj.material) ? obj.material.map(recolor) : recolor(obj.material);
+    });
+  }
+
   private async initGlb(url: string): Promise<void> {
     const gltf = await loadCachedGlb(url);
     if (!gltf || this.disposed) return;
 
     const cloned = SkeletonUtils.clone(gltf.scene) as THREE.Group;
+    if (isCuteTint(this.tintHex)) this.applyCuteTint(cloned, this.tintHex!);
     const alignGroup = new THREE.Group();
     // Blender export (+X left, +Y up, +Z forward) -> Spider frame (+X forward, +Y left, +Z up)
     alignGroup.rotation.set(Math.PI * 0.5, 0, Math.PI * 0.5, 'ZYX');
@@ -270,5 +310,7 @@ export class GlbSpiderRig implements SpiderRigLike {
     this.disposed = true;
     this.mixer?.stopAllAction();
     this.procedural.dispose();
+    for (const mat of this.ownMaterials) mat.dispose();
+    this.ownMaterials.length = 0;
   }
 }
