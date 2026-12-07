@@ -677,3 +677,73 @@ input[type="range"] {
   font-size: 12px;
   line-height: 1.5;
 }
+
+.assist-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.assist-phase {
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.assist-phase[data-phase='focus'] {
+  color: #fbbf24;
+}
+
+.assist-phase[data-phase='break'] {
+  color: #34d399;
+}
+
+.assist-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.assist-form input,
+.assist-form select {
+  min-width: 0;
+}
+
+.reminder-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.reminder-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.reminder-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reminder-when {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.reminder-del {
+  padding: 0 8px;
+  min-height: 24px;
+  line-height: 1;
+}

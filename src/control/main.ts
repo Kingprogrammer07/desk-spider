@@ -10,6 +10,8 @@ import { buildFamilyForest, renderFamilyForest } from './familyTree';
 import { renderCredits } from './credits';
 import { MAX_SPIDERS } from '../shared/limits';
 import { renderFact, renderSpeciesScience } from './sciencePanel';
+import { assistantCardHtml, renderAssistantState, wireAssistantCard } from './assistantPanel';
+import type { AssistantSnapshot } from '../engine/assistantTimers';
 import { PreviewStudio } from './preview3d';
 
 const appEl = document.getElementById('app')!;
@@ -23,6 +25,7 @@ let saveTimer: number | null = null;
 let uiNotice = '';
 let albumCount = 0;
 let photoBusy = false;
+let assistantState: AssistantSnapshot | null = null;
 
 const SWATCHES = ['#d97706', '#10b981', '#dc2626', '#cbd5e1', '#b45309'];
 
@@ -190,6 +193,11 @@ function render(): void {
           </div>
 
           <div class="card">
+            <h3 class="section-title">${t('section.assistant')}</h3>
+            ${assistantCardHtml()}
+          </div>
+
+          <div class="card">
             <h3 class="section-title">${t('section.lifeStory')}</h3>
             <div id="trait-chips" class="stage-strip"></div>
             <ul id="diary-list" class="diary-list"></ul>
@@ -272,6 +280,7 @@ function render(): void {
     studio = new PreviewStudio(document.getElementById('preview-stage')!);
     wireStaticEvents();
     renderCredits(document.getElementById('credits')!);
+    wireAssistantCard(() => assistantState);
     const factEl = document.getElementById('fact-text')!;
     let factIdx = Math.floor(Math.random() * 1000);
     renderFact(factEl, factIdx);
@@ -377,6 +386,7 @@ function render(): void {
   btnLayEgg.title = canLayEgg ? t('egg.layTitle') : t('egg.layDisabled');
 
   document.getElementById('ui-notice')!.textContent = uiNotice;
+  renderAssistantState(assistantState);
   renderEggs();
 
   document.getElementById('btn-hide-overlay')!.textContent = overlayHidden
@@ -782,6 +792,16 @@ async function boot(): Promise<void> {
   await listen<AppConfig>('config-updated', (ev) => {
     config = ev.payload;
     setLang(config.language);
+    render();
+  });
+
+  await listen<AssistantSnapshot>('assistant-state', (ev) => {
+    assistantState = ev.payload;
+    renderAssistantState(assistantState);
+  });
+
+  await listen<string>('assistant-error', () => {
+    uiNotice = t('assist.full');
     render();
   });
 

@@ -29,6 +29,8 @@ import { UserActivityTracker } from '../engine/userActivity';
 import { BubbleDirector, type BubbleEvent } from '../engine/bubbleDirector';
 import { FOCUS_THRESHOLD } from '../engine/activityPlanner';
 import { SpeechBubbles } from './speechBubbles';
+import { AssistantTimers, parseAssistantCommand, type AssistantEvent } from '../engine/assistantTimers';
+import { emitTo } from '@tauri-apps/api/event';
 import { allFacts } from '../shared/science';
 import { trustTier, trustTierLabel } from '../shared/trust';
 import type { SpiderSpeciesId } from '../shared/types';
@@ -55,6 +57,41 @@ const VOICE_HZ: Record<SpiderSpeciesId, number> = { jumping: 780, wolf: 520, bla
 let nextFactAtSec = 300 + Math.random() * 300;
 let nextHungerCheckSec = 30;
 let lastIdleSec = 0;
+const assistant = new AssistantTimers();
+let nextAssistantStateMs = 0;
+
+/** The spider closest to the cursor delivers user-requested alarms. */
+function nearestSpiderToCursor(): string | null {
+  let nearest: string | null = null;
+  let best = Infinity;
+  const cx = latestSnap.cursorX;
+  const cy = screenH - latestSnap.cursorY;
+  for (const [id, entry] of brains) {
+    const d = Math.hypot(entry.brain.pos.x - cx, entry.brain.pos.y - cy);
+    if (d < best) {
+      best = d;
+      nearest = id;
+    }
+  }
+  return nearest;
+}
+
+/**
+ * Pomodoro turns and reminders are alarms the user asked for: always shown (even in
+ * focus mode, and even with chatter bubbles turned off), with a chime before the blips.
+ */
+function announceAssistantEvent(ev: AssistantEvent, nowMs: number): void {
+  const petId = nearestSpiderToCursor();
+  if (!petId) return;
+  const text =
+    ev.kind === 'reminder'
+      ? t('bubble.reminder', { text: ev.text })
+      : ev.kind === 'break_start'
+        ? t('bubble.breakStart')
+        : t('bubble.focusStart', { round: ev.round });
+  audio.playMorningChime(0.5);
+  showBubbleText(petId, text, nowMs);
+}
 
 function bubbleText(event: BubbleEvent, pet: PetProfile): string {
   switch (event) {
@@ -85,17 +122,27 @@ function bubbleText(event: BubbleEvent, pet: PetProfile): string {
 function showBubble(petId: string, event: BubbleEvent, nowMs: number): void {
   const entry = brains.get(petId);
   if (!entry) return;
-  const text = bubbleText(event, entry.brain.pet);
+  showBubbleText(petId, bubbleText(event, entry.brain.pet), nowMs);
+}
+
+function showBubbleText(petId: string, text: string, nowMs: number): void {
+  const entry = brains.get(petId);
+  if (!entry) return;
   speechBubbles.show(petId, text, nowMs);
   const words = text.split(/\s+/).filter(Boolean).length;
   audio.playChatterBlips(entry.brain.pos.x / screenW, Math.ceil(words * 1.5), VOICE_HZ[entry.brain.pet.species]);
+}
+
+/** The user is concentrating: typing steadily (focus mode on) or inside a pomodoro work block. */
+function isUserFocused(): boolean {
+  return assistant.inFocusBlock || (config.focusMode && userActivity.focus >= FOCUS_THRESHOLD);
 }
 
 /** Asks the director whether `petId` may speak now; renders the bubble if so. */
 function say(petId: string, event: BubbleEvent): void {
   if (!config.speechBubbles) return;
   const nowMs = performance.now();
-  const focused = config.focusMode && userActivity.focus >= FOCUS_THRESHOLD;
+  const focused = isUserFocused();
   const ok = bubbleDirector.offer({ petId, event }, nowMs / 1000, focused);
   if (ok) showBubble(ok.petId, ok.event, nowMs);
 }
@@ -536,6 +583,16 @@ async function init(): Promise<void> {
       // None free (or every spider already has a web) means nothing happens: a soft pluck says so.
       const started = [...brains.values()].some((entry) => entry.brain.triggerWeaveWeb(world, webs));
       if (!started) audio.playSilkPluck(0.5, 0.2);
+    } else if (action === 'assistant') {
+      const cmd = parseAssistantCommand(payload);
+      if (!cmd) {
+        logWarn('assistant_command_rejected', {});
+      } else if (!assistant.apply(cmd, performance.now()) && cmd.op === 'reminder_add') {
+        void emitTo('control', 'assistant-error', 'assist.full').catch((err: unknown) =>
+          logWarn('assistant_error_emit_failed', { error: String(err) }),
+        );
+      }
+      nextAssistantStateMs = 0;
     } else if (action === 'call_pets') {
       let anyCame = false;
       for (const entry of brains.values()) {
@@ -646,7 +703,14 @@ async function init(): Promise<void> {
       const activePeekIds = new Set<number>();
       userActivity.update(dt, latestSnap.inputImpulse, Math.hypot(cursorWorld.vx, cursorWorld.vy));
       const nowSec = nowMs / 1000;
-      const focusedNow = config.focusMode && userActivity.focus >= FOCUS_THRESHOLD;
+      const focusedNow = isUserFocused();
+      for (const ev of assistant.tick(nowMs)) announceAssistantEvent(ev, nowMs);
+      if (nowMs >= nextAssistantStateMs) {
+        nextAssistantStateMs = nowMs + 1000;
+        void emitTo('control', 'assistant-state', assistant.snapshot(nowMs)).catch((err: unknown) =>
+          logWarn('assistant_state_emit_failed', { error: String(err) }),
+        );
+      }
       if (config.speechBubbles) {
         const deferred = bubbleDirector.flush(nowSec, focusedNow);
         if (deferred) showBubble(deferred.petId, deferred.event, nowMs);
@@ -702,7 +766,7 @@ async function init(): Promise<void> {
           }
         }
 
-        entry.brain.setUserActivity(focus, userActivity.idleSec);
+        entry.brain.setUserActivity(assistant.inFocusBlock ? 1 : focus, userActivity.idleSec);
         entry.brain.update(
           dt,
           world,
