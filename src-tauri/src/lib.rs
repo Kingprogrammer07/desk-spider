@@ -350,6 +350,13 @@ fn register_global_hotkeys(app: &AppHandle) {
         }
     });
 
+    let app_c = app.clone();
+    let _ = gs.on_shortcut("Ctrl+Alt+C", move |_app, _shortcut, event| {
+        if event.state == ShortcutState::Pressed {
+            let _ = app_c.emit_to("overlay", "overlay-action", ("call_pets", ""));
+        }
+    });
+
     let app_p = app.clone();
     let _ = gs.on_shortcut("Ctrl+Alt+P", move |_app, _shortcut, event| {
         if event.state == ShortcutState::Pressed {

@@ -50,6 +50,8 @@ pub enum CareActionKind {
     Pet,
     Play,
     Greet,
+    /// The user chased the spider with the cursor: it grows a little warier.
+    Scare,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -488,6 +490,10 @@ pub fn apply_care_action(
             pet.affection = (pet.affection + 7.0).clamp(0.0, 100.0);
             pet.trust = (pet.trust + 3.5).clamp(0.0, 100.0);
         }
+        CareActionKind::Scare => {
+            pet.trust = (pet.trust - 1.5).clamp(0.0, 100.0);
+            pet.affection = (pet.affection - 1.0).clamp(0.0, 100.0);
+        }
     }
 
     // Unlock daily growth bonus once 2 distinct daily ritual categories are completed
@@ -657,6 +663,27 @@ mod tests {
         let mut p = std::env::temp_dir();
         p.push(format!("desk_spider_test_{}_{}.json", std::process::id(), name));
         p
+    }
+
+    #[test]
+    fn scare_lowers_trust_without_xp_or_ritual_credit() {
+        let today = "2026-12-07";
+        let mut pet = PetProfile::default();
+        pet.trust = 1.0;
+        pet.affection = 50.0;
+        pet.daily = DailyCareState::fresh(today);
+        let xp_before = pet.xp;
+
+        let step = apply_care_action(&mut pet, CareActionKind::Scare, 5, today, true);
+        assert!(!step.molted);
+        assert_eq!(pet.xp, xp_before);
+        assert_eq!(pet.trust, 0.0); // clamped, never negative
+        assert!((pet.affection - 49.0).abs() < 1e-9);
+        assert_eq!(pet.daily.rituals_completed(), 0);
+        assert_eq!(
+            serde_json::from_str::<CareActionKind>("\"scare\"").unwrap(),
+            CareActionKind::Scare
+        );
     }
 
     #[test]

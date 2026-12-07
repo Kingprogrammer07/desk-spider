@@ -1,4 +1,5 @@
 import type { LifeStage, PetProfile } from '../shared/types';
+import { TRUST_TIER_LABELS, trustTier } from '../shared/trust';
 
 const STAGE_SHORT: Record<LifeStage, string> = {
   spiderling: 'Chaqaloq',
@@ -76,13 +77,14 @@ export class PetTooltip {
     const { pet } = anchor;
     const need = xpForNextLevel(pet.level);
     const xp = Number.isFinite(pet.xp) ? Math.max(0, Math.min(need, pet.xp)) : 0;
-    const key = `${pet.id}|${pet.name}|${pet.level}|${pet.stage}|${xp}|${need}`;
+    const tier = TRUST_TIER_LABELS[trustTier(pet.trust)];
+    const key = `${pet.id}|${pet.name}|${pet.level}|${pet.stage}|${xp}|${need}|${tier}`;
     if (key !== this.contentKey) {
       this.contentKey = key;
       // textContent only: pet names are user-provided.
       this.nameEl.textContent = pet.name;
       this.levelEl.textContent = `Lv ${pet.level}`;
-      this.stageEl.textContent = STAGE_SHORT[pet.stage] ?? pet.stage;
+      this.stageEl.textContent = `${STAGE_SHORT[pet.stage] ?? pet.stage} · ${tier}`;
       this.barFillEl.style.transform = `scaleX(${xp / need})`;
       this.xpEl.textContent = `${xp} / ${need} XP`;
     }

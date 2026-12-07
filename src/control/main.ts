@@ -10,6 +10,7 @@ import type {
   PetProfile,
   SpiderSpeciesId,
 } from '../shared/types';
+import { TRUST_TIER_LABELS, trustTier } from '../shared/trust';
 import { PreviewStudio } from './preview3d';
 
 const appEl = document.getElementById('app')!;
@@ -223,6 +224,7 @@ function render(): void {
           <div class="hotkey-bar">
             <span><span class="kbd">Ctrl+Alt+O</span> Terrarium</span>
             <span><span class="kbd">Ctrl+Alt+P</span> Erkalash</span>
+            <span><span class="kbd">Ctrl+Alt+C</span> Chaqirish</span>
             <span><span class="kbd">Ctrl+Alt+L</span> Lazer</span>
             <span><span class="kbd">Ctrl+Alt+F</span> Hasharot</span>
             <span><span class="kbd">Ctrl+Alt+S</span> Yashir</span>
@@ -262,7 +264,7 @@ function render(): void {
   (document.getElementById('fill-trust') as HTMLElement).style.width = `${trust}%`;
   document.getElementById('val-hunger')!.textContent = `${hunger}%`;
   document.getElementById('val-affection')!.textContent = `${affection}%`;
-  document.getElementById('val-trust')!.textContent = `${trust}%`;
+  document.getElementById('val-trust')!.textContent = `${trust}% · ${TRUST_TIER_LABELS[trustTier(trust)]}`;
 
   const pillsEl = document.getElementById('ritual-pills')!;
   const daily = pet.daily ?? {

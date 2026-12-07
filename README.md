@@ -15,6 +15,15 @@ Windows 11 uchun ultrayengil, to‘liq oflayn va real-time 3D PBR grafikali desk
 - `Ctrl+Alt+S` — O‘rgimchaklarni ko‘rsatish / yashirish
 - `Ctrl+Alt+L` — Lazer o‘yinchoq rejimini yoqish / o‘chirish
 - `Ctrl+Alt+F` — Tasodifiy hasharot tashlash
+- `Ctrl+Alt+P` — Erkalash rejimini yoqish / o‘chirish
+- `Ctrl+Alt+C` — O‘rgimchaklarni chaqirish (ishonchi „Qiziquvchan“ va undan yuqori bo‘lganlari keladi)
+
+## Ishonch yo‘li
+Har bir o‘rgimchak **Yovvoyi** bo‘lib boshlanadi va sizga asta-sekin o‘rganadi:
+**Yovvoyi → Hushyor → Qiziquvchan → Do‘st → Sodiq**.
+- Cursor bilan quvlasangiz qochadi va ishonchi biroz pasayadi; sekin yaqinlashib silasangiz, ishonch oshadi.
+- **Qiziquvchan** (40+) bosqichdan boshlab chaqirganingizda keladi.
+- **Sodiq** (80+) o‘rgimchak to‘xtab turgan cursor ustiga chiqib, u bilan birga yuradi. Cursorni keskin silkitsangiz tushib ketadi.
 - `Esc` (yoki o‘ng tugma) — Interaktiv rejimdan chiqish
 
 ## Ishlab chiqish va tekshirish

@@ -14,6 +14,7 @@ import {
   isCursorThreatening,
 } from './cursorInteraction';
 import type { Vec3 } from './ikGait';
+import { CALLABLE_TRUST, RIDE_CURSOR_TRUST } from '../shared/trust';
 import type { SpiderRigLike } from './spiderModel';
 import type { SilkWeb, WebSystem } from './webPhysics';
 import { OCCUPIED_RADIUS, findWebSite, type WebSite } from './webSites';
@@ -40,7 +41,8 @@ export type SpiderState =
   | 'CURL_SLEEP'
   | 'SPIN_EGG_SAC'
   | 'GUARD_EGG'
-  | 'MORNING_GREET';
+  | 'MORNING_GREET'
+  | 'RIDE_CURSOR';
 
 export interface PreyTarget {
   id: number;
@@ -63,6 +65,12 @@ export interface SpiderCallbacks {
   onCareAction?: (petId: string, action: CareActionKind, x: number, y: number) => void;
   onAffectionMotes?: (x: number, y: number, colorHex: string) => void;
   onSpinEggRequest?: (petId: string, xNorm: number, yNorm: number) => void;
+  /** A called spider reached the cursor. */
+  onAnsweredCall?: (petId: string, x: number, y: number) => void;
+  /** A bonded spider climbed onto the resting cursor. */
+  onRideStart?: (petId: string, x: number, y: number) => void;
+  /** The cursor chased the spider away (costs a little trust). */
+  onCursorScare?: (petId: string) => void;
 }
 
 interface WeaveTask {
@@ -135,6 +143,11 @@ export class SpiderBrain {
   private pendingWeaveSite: WebSite | null = null;
   /** The web this spider built most recently; it rests on it and rebuilds when it is gone. */
   private ownWebId: number | null = null;
+  /** Walking over because the user called it; rewarded once on arrival. */
+  private answeringCall = false;
+  /** How long a bonded spider has sat next to a resting cursor (it climbs on after a moment). */
+  private cursorRestSec = 0;
+  private rideCooldownSec = 0;
 
   private readonly wrapDuration = 2.4;
   private readonly feedDuration = 4.2;
@@ -167,6 +180,7 @@ export class SpiderBrain {
     this.state = next;
     this.stateTimer = duration;
     this.pendingWeaveSite = null;
+    this.answeringCall = false;
     if (next !== 'PEEK_BEHIND') {
       this.activePeek = null;
     }
@@ -210,7 +224,8 @@ export class SpiderBrain {
 
   /** Triggered when the user strokes the spider gently in Pet mode or calm hover. */
   triggerPetStroke(callbacks: SpiderCallbacks = {}): void {
-    if (this.petCooldownSec > 0) return;
+    // Riding the cursor already is the closest contact; a hover stroke must not knock it off.
+    if (this.petCooldownSec > 0 || this.state === 'RIDE_CURSOR') return;
     this.petCooldownSec = 1.6;
     this.transitionTo('HAPPY_DANCE', 2.4);
     callbacks.onAffectionMotes?.(this.pos.x, this.pos.y, '#fbbf24');
@@ -324,6 +339,7 @@ export class SpiderBrain {
     this.stateTimer -= safeDt;
     if (this.petCooldownSec > 0) this.petCooldownSec = Math.max(0, this.petCooldownSec - safeDt);
     if (this.fleeCooldownSec > 0) this.fleeCooldownSec = Math.max(0, this.fleeCooldownSec - safeDt);
+    if (this.rideCooldownSec > 0) this.rideCooldownSec = Math.max(0, this.rideCooldownSec - safeDt);
 
     // Spring-damper vertical body suspension for natural landing/step bounce
     const springForce = -110 * this.bodyVerticalOffset - 14 * this.bodyVerticalVel;
@@ -357,10 +373,14 @@ export class SpiderBrain {
     }
 
     const fledFromCursor =
-      mode === 'passive' && this.maybeFleeFromCursor(cursor, distToCursor, cursorSpeed, world, safeDt);
+      mode === 'passive' && this.maybeFleeFromCursor(cursor, distToCursor, cursorSpeed, world, safeDt, callbacks);
+    if (mode === 'passive' && !fledFromCursor) {
+      this.maybeClimbOntoCursor(distToCursor, cursorSpeed, safeDt, callbacks);
+    }
 
     if (
       !fledFromCursor &&
+      this.state !== 'RIDE_CURSOR' &&
       this.state !== 'FREEZE' &&
       this.state !== 'POUNCE' &&
       this.state !== 'MOLT' &&
@@ -826,6 +846,29 @@ export class SpiderBrain {
         break;
       }
 
+      case 'RIDE_CURSOR': {
+        // Sits on the pointer's shaft (just below-right of the tip in the +Y-up frame).
+        const seatX = cursor.x + 10;
+        const seatY = cursor.y - 16;
+        const gap = Math.hypot(seatX - this.pos.x, seatY - this.pos.y);
+        if (cursorSpeed > 1100 || gap > 140 || this.stateTimer <= 0) {
+          // Shaken off, left behind, or simply done: hop down and wander.
+          this.rideCooldownSec = cursorSpeed > 1100 ? 20 : 30;
+          this.pickRandomWanderTarget(world.screenW, world.screenH);
+          this.transitionTo('WANDER', 3.0);
+          break;
+        }
+        this.pos.z += (3 - this.pos.z) * 0.2;
+        if (gap > 4) {
+          this.steerToward(seatX, seatY, Math.max(this.spec.runSpeed * 1.4, cursorSpeed * 1.2), safeDt);
+        } else {
+          this.vel.x = 0;
+          this.vel.y = 0;
+          this.headTilt = Math.sin(this.timeSec * 1.6) * 0.1;
+        }
+        break;
+      }
+
       case 'COMPANION_PERCH': {
         // Perch just outside this spider's flee radius so sitting nearby never reads as a threat
         const perchDist = cursorFleeRadius(this.pet.trust ?? 28) + 32;
@@ -835,8 +878,13 @@ export class SpiderBrain {
         const goalY = mode === 'pet' ? cursor.y : Math.max(48, Math.min(world.screenH - 48, cursor.y + offsetY));
         const rem = Math.hypot(goalX - this.pos.x, goalY - this.pos.y);
         if (rem > 24) {
-          this.steerToward(goalX, goalY, this.spec.walkSpeed * this.pet.scale * 0.95, safeDt);
+          const pace = this.answeringCall ? this.spec.runSpeed * 0.8 : this.spec.walkSpeed * 0.95;
+          this.steerToward(goalX, goalY, pace * this.pet.scale, safeDt);
         } else {
+          if (this.answeringCall) {
+            this.answeringCall = false;
+            callbacks.onAnsweredCall?.(this.pet.id, this.pos.x, this.pos.y);
+          }
           this.vel.x = 0;
           this.vel.y = 0;
           const lookA = Math.atan2(cursor.y - this.pos.y, cursor.x - this.pos.x);
@@ -970,6 +1018,7 @@ export class SpiderBrain {
     cursorSpeed: number,
     world: WindowWorld,
     dt: number,
+    callbacks: SpiderCallbacks,
   ): boolean {
     if (!isCursorThreatening(distToCursor, cursorSpeed, this.pet.trust ?? 28)) {
       this.cursorThreatSec = 0;
@@ -989,8 +1038,63 @@ export class SpiderBrain {
     this.transitionTo('FLEE', 1.3);
     this.fleePlannedFrom = { x: cursor.x, y: cursor.y };
     this.fleeCooldownSec = 2.5;
+    this.cursorRestSec = 0;
+    callbacks.onCursorScare?.(this.pet.id);
     return true;
   }
+
+  /**
+   * Answers the "call by name" hotkey. Spiders that trust the user (>= CALLABLE_TRUST)
+   * hurry over and sit beside the cursor; shyer ones only turn to look.
+   */
+  answerCall(): boolean {
+    if (!SpiderBrain.CALL_INTERRUPTIBLE_STATES.has(this.state)) return false;
+    if ((this.pet.trust ?? 28) < CALLABLE_TRUST) {
+      this.transitionTo('IDLE_BREATHE', 1.5);
+      return false;
+    }
+    this.transitionTo('COMPANION_PERCH', 7.0);
+    this.answeringCall = true;
+    return true;
+  }
+
+  /**
+   * A bonded spider (>= RIDE_CURSOR_TRUST) that has sat by a resting cursor for a moment
+   * climbs onto it and rides along while the user moves calmly.
+   */
+  private maybeClimbOntoCursor(
+    distToCursor: number,
+    cursorSpeed: number,
+    dt: number,
+    callbacks: SpiderCallbacks,
+  ): void {
+    const eligible =
+      (this.pet.trust ?? 28) >= RIDE_CURSOR_TRUST &&
+      this.rideCooldownSec <= 0 &&
+      (this.state === 'IDLE_BREATHE' || this.state === 'WANDER' || this.state === 'COMPANION_PERCH');
+    if (!eligible || distToCursor > 70 || cursorSpeed > 8) {
+      this.cursorRestSec = 0;
+      return;
+    }
+    this.cursorRestSec += dt;
+    if (this.cursorRestSec < 1.5) return;
+    this.cursorRestSec = 0;
+    this.transitionTo('RIDE_CURSOR', 12 + this.rand() * 8);
+    callbacks.onAffectionMotes?.(this.pos.x, this.pos.y, '#fbbf24');
+    callbacks.onRideStart?.(this.pet.id, this.pos.x, this.pos.y);
+  }
+
+  /** States a call may pull the spider out of (busy or vulnerable states finish first). */
+  private static readonly CALL_INTERRUPTIBLE_STATES: ReadonlySet<SpiderState> = new Set<SpiderState>([
+    'IDLE_BREATHE',
+    'GROOM',
+    'WANDER',
+    'CLIMB_WINDOW',
+    'PEEK_BEHIND',
+    'COMPANION_PERCH',
+    'CURL_SLEEP',
+    'FREEZE',
+  ]);
 
   /** States a cursor may chase the spider out of (weaving, feeding, molting, guarding etc. hold their ground). */
   private static readonly CURSOR_FLEE_STATES: ReadonlySet<SpiderState> = new Set<SpiderState>([

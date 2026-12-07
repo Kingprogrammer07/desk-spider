@@ -19,6 +19,8 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         MenuItem::with_id(app, "toggle_laser", "Lazer O‘yinchoq Rejimi (Ctrl+Alt+L)", true, None::<&str>)?;
     let pet_i =
         MenuItem::with_id(app, "toggle_pet", "Erkalash / Mehr Rejimi (Ctrl+Alt+P)", true, None::<&str>)?;
+    let call_i =
+        MenuItem::with_id(app, "call_pets", "O‘rgimchaklarni Chaqirish (Ctrl+Alt+C)", true, None::<&str>)?;
     let spawn_bug_i =
         MenuItem::with_id(app, "spawn_bug", "Hasharot Tashlash (Ctrl+Alt+F)", true, None::<&str>)?;
     let weave_i = MenuItem::with_id(app, "weave_web", "To‘r To‘qish", true, None::<&str>)?;
@@ -35,6 +37,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &toggle_hide_i,
             &laser_i,
             &pet_i,
+            &call_i,
             &spawn_bug_i,
             &weave_i,
             &clear_webs_i,
@@ -82,6 +85,9 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     InteractiveMode::Pet
                 };
                 set_interactive_mode_internal(app, next);
+            }
+            "call_pets" => {
+                let _ = app.emit_to("overlay", "overlay-action", ("call_pets", ""));
             }
             "spawn_bug" => {
                 let _ = app.emit_to("overlay", "overlay-action", ("spawn_bug", ""));

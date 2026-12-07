@@ -348,4 +348,81 @@ describe('Biological Spider AI State Machine', () => {
     expect(nearCorner).toBe(true);
     rig.dispose();
   });
+
+  it('comes when called only once it trusts the user, and reports its arrival', () => {
+    const spec = getSpeciesSpec('jumping');
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const cursor = { x: 900, y: 500, vx: 0, vy: 0 };
+
+    const shyRig = new SpiderRig(spec, { x: 300, y: 300, z: 0 }, 0);
+    const shy = new SpiderBrain({ ...defaultPet(), trust: 15 }, spec, shyRig, { x: 300, y: 300, z: 0 }, 4);
+    expect(shy.answerCall()).toBe(false);
+    expect(shy.state).not.toBe('COMPANION_PERCH');
+
+    const rig = new SpiderRig(spec, { x: 300, y: 300, z: 0 }, 0);
+    const friend = new SpiderBrain({ ...defaultPet(), trust: 55 }, spec, rig, { x: 300, y: 300, z: 0 }, 4);
+    const onAnsweredCall = vi.fn();
+    expect(friend.answerCall()).toBe(true);
+    for (let i = 0; i < 300 && onAnsweredCall.mock.calls.length === 0; i++) {
+      friend.update(0.02, world, webs, cursor, 0, null, [], defaultConfig(), 'passive', { onAnsweredCall });
+    }
+    expect(onAnsweredCall).toHaveBeenCalledTimes(1);
+    expect(Math.hypot(friend.pos.x - cursor.x, friend.pos.y - cursor.y)).toBeLessThan(160);
+    shyRig.dispose();
+    rig.dispose();
+  });
+
+  it('a bonded spider climbs onto a resting cursor, rides along and is shaken off by a swipe', () => {
+    const spec = getSpeciesSpec('jumping');
+    const rig = new SpiderRig(spec, { x: 500, y: 500, z: 0 }, 0);
+    const brain = new SpiderBrain({ ...defaultPet(), trust: 90 }, spec, rig, { x: 500, y: 500, z: 0 }, 6);
+    brain.transitionTo('IDLE_BREATHE', 30);
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const onRideStart = vi.fn();
+
+    for (let i = 0; i < 100 && brain.state !== 'RIDE_CURSOR'; i++) {
+      brain.update(0.02, world, webs, { x: 530, y: 510, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive', { onRideStart });
+    }
+    expect(brain.state).toBe('RIDE_CURSOR');
+    expect(onRideStart).toHaveBeenCalledTimes(1);
+
+    // Calm drag to the right: the rider follows the pointer
+    let cx = 530;
+    for (let i = 0; i < 100; i++) {
+      cx += 2;
+      brain.update(0.02, world, webs, { x: cx, y: 510, vx: 100, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+    }
+    expect(brain.state).toBe('RIDE_CURSOR');
+    expect(Math.abs(brain.pos.x - (cx + 10))).toBeLessThan(30);
+
+    brain.update(0.02, world, webs, { x: cx + 40, y: 510, vx: 2500, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+    expect(brain.state).not.toBe('RIDE_CURSOR');
+    rig.dispose();
+  });
+
+  it('a wary spider never rides the cursor, and being chased reports a scare', () => {
+    const spec = getSpeciesSpec('jumping');
+    const rig = new SpiderRig(spec, { x: 500, y: 500, z: 0 }, 0);
+    const brain = new SpiderBrain({ ...defaultPet(), trust: 30 }, spec, rig, { x: 500, y: 500, z: 0 }, 6);
+    brain.transitionTo('IDLE_BREATHE', 30);
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const onCursorScare = vi.fn();
+
+    for (let i = 0; i < 150; i++) {
+      brain.update(0.02, world, webs, { x: 520, y: 505, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive', { onCursorScare });
+      expect(brain.state).not.toBe('RIDE_CURSOR');
+    }
+    for (let i = 0; i < 6; i++) {
+      brain.update(0.016, world, webs, { x: brain.pos.x - 60, y: brain.pos.y, vx: 700, vy: 0 }, 0, null, [], defaultConfig(), 'passive', { onCursorScare });
+    }
+    expect(brain.state).toBe('FLEE');
+    expect(onCursorScare).toHaveBeenCalledTimes(1);
+    rig.dispose();
+  });
 });

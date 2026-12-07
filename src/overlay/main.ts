@@ -25,6 +25,7 @@ import {
   pickTooltipTarget,
 } from '../engine/cursorInteraction';
 import { PetTooltip } from './petTooltip';
+import { logWarn } from '../shared/log';
 import { SilkDraglinePool, WebSystem } from '../engine/webPhysics';
 import { WindowWorld } from '../engine/windowWorld';
 import type { CareActionKind } from '../shared/types';
@@ -38,6 +39,31 @@ const swipeTracker = new CursorSwipeTracker();
 let tooltipPetId: string | null = null;
 const tooltipCandidates: Array<{ id: string; x: number; y: number; brain: SpiderBrain }> = [];
 let lastSilkSnapMs = 0;
+
+/** Minimum gap between rewarded/penalised relationship events per spider, so none can be farmed. */
+const CARE_EVENT_COOLDOWN_MS: Record<'call' | 'ride' | 'scare', number> = {
+  call: 10 * 60_000,
+  ride: 2 * 60_000,
+  scare: 20_000,
+};
+const lastCareEventMs = new Map<string, number>();
+
+function careEventAllowed(petId: string, kind: keyof typeof CARE_EVENT_COOLDOWN_MS, nowMs: number): boolean {
+  const key = `${petId}:${kind}`;
+  const last = lastCareEventMs.get(key);
+  if (last !== undefined && nowMs - last < CARE_EVENT_COOLDOWN_MS[kind]) return false;
+  lastCareEventMs.set(key, nowMs);
+  return true;
+}
+
+function recordCare(petId: string, action: CareActionKind, xpGain: number): void {
+  void invoke<{ config: AppConfig; molted: boolean }>('record_care_action', { petId, action, xpGain })
+    .then((res) => {
+      applyConfig(res.config);
+      if (res.molted) brains.get(petId)?.brain.triggerManualMolt();
+    })
+    .catch((err: unknown) => logWarn('record_care_action_failed', { action, error: String(err) }));
+}
 
 let screenW = Math.max(640, window.innerWidth || 1707);
 let screenH = Math.max(480, window.innerHeight || 960);
@@ -439,6 +465,13 @@ async function init(): Promise<void> {
         // No free supported spot (corner or gap) means nothing to hang silk on: the request is a no-op.
         first.brain.triggerWeaveWeb(world, webs);
       }
+    } else if (action === 'call_pets') {
+      let anyCame = false;
+      for (const entry of brains.values()) {
+        anyCame = entry.brain.answerCall() || anyCame;
+      }
+      audio.playHappyTrill(0.5);
+      if (!anyCame) audio.playSilkPluck(0.5, 0.3);
     } else if (action === 'trigger_molt') {
       const target = payload ? brains.get(payload) : brains.values().next().value;
       if (target) {
@@ -615,6 +648,18 @@ async function init(): Promise<void> {
                 if (action === 'greet') audio.playMorningChime(ax / screenW);
                 if (res.molted) brains.get(pid)?.brain.triggerManualMolt();
               });
+            },
+            onAnsweredCall: (pid, ax, ay) => {
+              eggSacs.emitAffectionMotes(ax, ay, '#f472b6', 9);
+              audio.playHappyTrill(ax / screenW);
+              if (careEventAllowed(pid, 'call', nowMs)) recordCare(pid, 'play', 1);
+            },
+            onRideStart: (pid, rx) => {
+              audio.playHappyTrill(rx / screenW);
+              if (careEventAllowed(pid, 'ride', nowMs)) recordCare(pid, 'pet', 1);
+            },
+            onCursorScare: (pid) => {
+              if (careEventAllowed(pid, 'scare', nowMs)) recordCare(pid, 'scare', 0);
             },
             onSpinEggRequest: (pid, xNorm, yNorm) => {
               void invoke('lay_egg_sac_cmd', { petId: pid, xNorm, yNorm }).catch(() => {});

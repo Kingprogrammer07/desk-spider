@@ -8,7 +8,7 @@ export type LifeStage = 'spiderling' | 'juvenile' | 'adult' | 'matriarch';
 
 export type PetMood = 'ecstatic' | 'happy' | 'curious' | 'hungry' | 'lonely' | 'sleepy';
 
-export type CareActionKind = 'feed' | 'pet' | 'play' | 'greet';
+export type CareActionKind = 'feed' | 'pet' | 'play' | 'greet' | 'scare';
 
 export interface DailyCareState {
   dateYmd: string;
