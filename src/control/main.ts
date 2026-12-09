@@ -113,7 +113,7 @@ function render(): void {
               <span id="badge-stage" class="badge-chip"></span>
               <span id="badge-mood" class="badge-chip mood"></span>
               <span id="badge-streak" class="badge-chip streak"></span>
-              <span id="badge-trust" class="badge-chip trust" title="${t('badge.trustTitle')}"></span>
+              <span id="badge-trust" class="badge-chip trust"></span>
             </div>
             <p id="preview-desc" class="brand-sub"></p>
 
@@ -332,9 +332,13 @@ function render(): void {
   document.getElementById('preview-sci')!.textContent = spec.scientificName;
   document.getElementById('preview-desc')!.textContent = t(`species.${pet.species}.summary`);
 
-  document.getElementById('badge-stage')!.textContent =
-    `${t(`stage.${pet.stage}`)} · ${t('badge.generation', { n: pet.generation })}`;
-  document.getElementById('badge-mood')!.textContent = t(`mood.${pet.mood}`);
+  // Each chip says what it measures ("Age: …", "Mood: …") and explains itself on hover.
+  const stageEl = document.getElementById('badge-stage')!;
+  stageEl.textContent = `${t('badge.stageLabel', { v: t(`stage.${pet.stage}`) })} · ${t('badge.generation', { n: pet.generation })}`;
+  stageEl.title = t(`hint.stage.${pet.stage}`);
+  const moodEl = document.getElementById('badge-mood')!;
+  moodEl.textContent = t('badge.moodLabel', { v: t(`mood.${pet.mood}`) });
+  moodEl.title = t('hint.mood');
   document.getElementById('badge-streak')!.textContent = t('badge.streak', { n: pet.careStreakDays });
 
   const hunger = Math.round(pet.hunger ?? 75);
@@ -346,7 +350,10 @@ function render(): void {
   document.getElementById('val-hunger')!.textContent = `${hunger}%`;
   document.getElementById('val-affection')!.textContent = `${affection}%`;
   document.getElementById('val-trust')!.textContent = `${trust}%`;
-  document.getElementById('badge-trust')!.textContent = trustTierLabel(trustTier(trust));
+  const tier = trustTier(trust);
+  const trustEl = document.getElementById('badge-trust')!;
+  trustEl.textContent = t('badge.trustLabel', { v: trustTierLabel(tier) });
+  trustEl.title = t(`hint.trust.${tier}`);
 
   const pillsEl = document.getElementById('ritual-pills')!;
   const daily = pet.daily ?? {

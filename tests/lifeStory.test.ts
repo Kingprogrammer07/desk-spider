@@ -20,7 +20,7 @@ describe('life story texts', () => {
 
   it('renders every diary kind, including out-of-range values', () => {
     expect(describeJournalEntry({ dateYmd: '2026-12-07', kind: 'level_up', value: 4 })).toBe('Po‘st tashlab 4-darajaga chiqdi');
-    expect(describeJournalEntry({ dateYmd: '2026-12-07', kind: 'trust_tier', value: 4 })).toBe('Ishonchi oshdi: Sodiq');
+    expect(describeJournalEntry({ dateYmd: '2026-12-07', kind: 'trust_tier', value: 4 })).toBe('Ishonchi oshdi: Eng yaqin do‘st');
     expect(describeJournalEntry({ dateYmd: '2026-12-07', kind: 'stage_reached', value: 9 })).toBe('Yangi bosqichga o‘tdi');
     for (const kind of ['met', 'hatched', 'first_meal', 'egg_laid', 'care_streak'] as const) {
       expect(describeJournalEntry({ dateYmd: '2026-12-07', kind, value: 3 }).length).toBeGreaterThan(3);

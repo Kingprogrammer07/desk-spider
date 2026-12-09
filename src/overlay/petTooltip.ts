@@ -78,7 +78,7 @@ export class PetTooltip {
       // textContent only: pet names are user-provided.
       this.nameEl.textContent = pet.name;
       this.levelEl.textContent = `Lv ${pet.level}`;
-      this.stageEl.textContent = `${t(`stage.${pet.stage}`)} · ${tier}`;
+      this.stageEl.textContent = `${t(`stage.${pet.stage}`)} · ${t('badge.trustLabel', { v: tier })}`;
       this.barFillEl.style.transform = `scaleX(${xp / need})`;
       this.xpEl.textContent = `${xp} / ${need} XP`;
     }
