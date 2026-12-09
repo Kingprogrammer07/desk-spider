@@ -26,7 +26,7 @@ import {
   pointInBounds,
   resolvePlayBounds,
 } from '../engine/playZone';
-import { GlbSpiderRig, releaseCachedGlb } from '../engine/glbSpiderRig';
+import { GlbSpiderRig, configureModelDecoding, releaseCachedGlb } from '../engine/glbSpiderRig';
 import { SpiderBrain } from '../engine/spiderAI';
 import { createExuviaGhost, type ExuviaGhost } from '../engine/spiderModel';
 import {
@@ -327,6 +327,7 @@ const renderer = new THREE.WebGLRenderer({
   premultipliedAlpha: true,
 });
 renderer.setClearColor(0x000000, 0);
+configureModelDecoding(renderer);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.setSize(screenW, screenH);
 renderer.shadowMap.enabled = true;
