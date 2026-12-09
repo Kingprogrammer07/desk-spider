@@ -16,6 +16,7 @@ export type BubbleEvent =
   | 'gift'
   | 'home_built'
   | 'friend_meet'
+  | 'bored'
   | 'fact';
 
 /** Milestones are worth interrupting for; chatter is not. */
@@ -36,6 +37,7 @@ const REPEAT_COOLDOWN: Record<BubbleEvent, number> = {
   gift: 600,
   home_built: 600,
   friend_meet: 240,
+  bored: 900,
   fact: 600,
 };
 

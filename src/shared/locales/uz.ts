@@ -241,6 +241,7 @@ export const uz = {
   'bubble.trust.friend': 'Endi biz do‘stmiz! Sekin silasangiz, xursand bo‘laman.',
   'bubble.trust.bonded': 'Sizga to‘liq ishonaman. Cursorni to‘xtatib tursangiz, ustiga chiqaman!',
   'bubble.hungry': 'Qornim och. Ctrl+Alt+F bosib menga hasharot tashlang!',
+  'bubble.bored': "Zerikdim! Ipimga osilib o‘ynab turaman. Men bilan o‘ynaysizmi? Ctrl+Alt+L",
   'bubble.welcome': 'Qaytdingizmi! Sizni sog‘indim.',
   'bubble.yum': 'Mazali {prey} edi! Rahmat.',
   'bubble.called': 'Keldim! Shu yerdaman.',

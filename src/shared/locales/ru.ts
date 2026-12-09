@@ -241,6 +241,7 @@ export const ru: Record<MessageKey, string> = {
   'bubble.trust.friend': 'Теперь мы друзья! Мне нравится, когда меня гладят медленно.',
   'bubble.trust.bonded': 'Я вам полностью доверяю. Остановите курсор, и я на него заберусь!',
   'bubble.hungry': 'Я голоден. Нажмите Ctrl+Alt+F, чтобы бросить мне насекомое!',
+  'bubble.bored': "Мне скучно! Покачаюсь на своей паутинке. Поиграем? Ctrl+Alt+L",
   'bubble.welcome': 'Вы вернулись! Я скучал.',
   'bubble.yum': 'Вкусная была добыча ({prey})! Спасибо.',
   'bubble.called': 'Я здесь!',

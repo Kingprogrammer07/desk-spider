@@ -859,4 +859,94 @@ describe('play boundary (chegara)', () => {
     expect(inZone(brain)).toBe(true);
     rig.dispose();
   });
+
+  it('guards an egg next to the fence calmly: no walking in place, no trembling', () => {
+    const { brain, rig, world, webs, cfg } = setup(520, 500, 7);
+    // Egg sac 10 px inside the left fence (x = 500): half its guarding circle lies outside.
+    const egg = {
+      id: 'egg-1', motherPetId: 'pet-1', motherName: 'Regius', species: 'wolf' as const, tintHex: '#d97706',
+      generation: 1, xNorm: 510 / 1707, yNorm: 500 / 960, incubation: 0.5, warmChecksToday: 0,
+      lastWarmDate: '2026-12-07', laidDate: '2026-12-07',
+    };
+    let pinned = 0;
+    let moving = 0;
+    // Trembling = the walking direction reversing from one frame to the next.
+    let reversals = 0;
+    let lastVel = { x: 0, y: 0 };
+    for (let i = 0; i < 600; i++) {
+      if (brain.state !== 'GUARD_EGG') brain.transitionTo('GUARD_EGG', 5);
+      const before = { x: brain.pos.x, y: brain.pos.y };
+      brain.update(0.03, world, webs, { x: 1600, y: 900, vx: 0, vy: 0 }, 0, null, [], cfg, 'passive', {}, [egg]);
+      const speed = Math.hypot(brain.vel.x, brain.vel.y);
+      const lastSpeed = Math.hypot(lastVel.x, lastVel.y);
+      if (i > 60 && speed > 8 && lastSpeed > 8 && brain.vel.x * lastVel.x + brain.vel.y * lastVel.y < 0) reversals++;
+      lastVel = { x: brain.vel.x, y: brain.vel.y };
+      if (speed > 30) {
+        moving++;
+        if (Math.hypot(brain.pos.x - before.x, brain.pos.y - before.y) < speed * 0.03 * 0.25) pinned++;
+      }
+    }
+    expect(pinned / Math.max(1, moving)).toBeLessThan(0.05);
+    expect(reversals).toBeLessThan(6);
+    rig.dispose();
+  });
 });
+
+describe('boredom and hunting', () => {
+  it('gets bored after a long quiet spell, says so, and swings on its silk', () => {
+    const spec = getSpeciesSpec('jumping');
+    const rig = new SpiderRig(spec, { x: 800, y: 300, z: 0 }, 0);
+    const brain = new SpiderBrain({ ...defaultPet(), hunger: 100 }, spec, rig, { x: 800, y: 300, z: 0 }, 21);
+    brain.hourOfDay = () => 14;
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const cfg = { ...defaultConfig(), windowClimbing: false, windowPeeking: false, webWeaving: false };
+    const onBored = vi.fn();
+    let sawDangle = false;
+    let maxLift = 0;
+    let groundY = 0;
+    for (let i = 0; i < Math.ceil(400 / 0.03); i++) {
+      brain.setUserActivity(0, 30);
+      const before = brain.pos.y;
+      brain.update(0.03, world, webs, { x: 100, y: 900, vx: 0, vy: 0 }, 0, null, [], cfg, 'passive', { onBored });
+      if (brain.state === 'DANGLE') {
+        if (!sawDangle) groundY = before;
+        sawDangle = true;
+        maxLift = Math.max(maxLift, Math.abs(brain.pos.y - groundY));
+        expect(brain.getDragline()).not.toBeNull();
+      }
+    }
+    expect(onBored).toHaveBeenCalled();
+    expect(sawDangle).toBe(true);
+    expect(maxLift).toBeGreaterThan(80);
+    expect(brain.state).not.toBe('DANGLE');
+    rig.dispose();
+  });
+
+  it('stalks a resting insect: crouched creeping with freezes before the strike', () => {
+    const spec = getSpeciesSpec('jumping');
+    const rig = new SpiderRig(spec, { x: 600, y: 400, z: 0 }, 0);
+    const brain = new SpiderBrain({ ...defaultPet(), hunger: 10 }, spec, rig, { x: 600, y: 400, z: 0 }, 4);
+    brain.hourOfDay = () => 14;
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const prey: PreyTarget[] = [{ id: 1, x: 790, y: 400, z: 0, vx: 0, vy: 0, trapped: false, consumed: false, userDropped: true } as PreyTarget];
+    let frozen = 0;
+    let creeping = 0;
+    for (let i = 0; i < 400 && !prey[0].consumed; i++) {
+      brain.update(0.03, world, webs, { x: 100, y: 900, vx: 0, vy: 0 }, 0, null, prey, defaultConfig(), 'passive');
+      const d = Math.hypot(prey[0].x - brain.pos.x, prey[0].y - brain.pos.y);
+      if (brain.state === 'HUNT_PREY' && d < 200 && d > 100) {
+        const v = Math.hypot(brain.vel.x, brain.vel.y);
+        if (v < 1) frozen++;
+        else if (v < spec.walkSpeed) creeping++;
+      }
+    }
+    expect(creeping).toBeGreaterThan(5);
+    expect(frozen).toBeGreaterThan(3);
+    rig.dispose();
+  });
+});
+

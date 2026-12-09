@@ -241,6 +241,7 @@ export const en: Record<MessageKey, string> = {
   'bubble.trust.friend': 'We’re friends now! I like gentle strokes.',
   'bubble.trust.bonded': 'I trust you completely. Hold the cursor still and I’ll climb on!',
   'bubble.hungry': 'I’m hungry. Press Ctrl+Alt+F to drop me a bug!',
+  'bubble.bored': "I'm bored! I'll swing on my silk for a bit. Play with me? Ctrl+Alt+L",
   'bubble.welcome': 'You’re back! I missed you.',
   'bubble.yum': 'That {prey} was tasty! Thanks.',
   'bubble.called': 'Here I am!',

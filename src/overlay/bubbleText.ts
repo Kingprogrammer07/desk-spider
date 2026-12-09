@@ -21,6 +21,8 @@ export function bubbleText(event: BubbleEvent, pet: PetProfile, ctx: BubbleConte
     }
     case 'hungry':
       return t('bubble.hungry');
+    case 'bored':
+      return t('bubble.bored');
     case 'welcome_back':
       return t('bubble.welcome');
     case 'yum': {

@@ -63,7 +63,8 @@ export type SpiderState =
   | 'GUARD_EGG'
   | 'MORNING_GREET'
   | 'RIDE_CURSOR'
-  | 'THREAT_DISPLAY';
+  | 'THREAT_DISPLAY'
+  | 'DANGLE';
 
 export interface PreyTarget {
   id: number;
@@ -102,7 +103,20 @@ export interface SpiderCallbacks {
   onGiftUser?: (petId: string, x: number, y: number) => void;
   /** Playful curious wave toward the resting cursor. */
   onCuriousWave?: (petId: string, x: number, y: number) => void;
+  /** Nothing happened for a long while: the spider says it is bored and plays on its own. */
+  onBored?: (petId: string, x: number, y: number) => void;
 }
+
+/** Awake and idle this long with nothing happening, a spider gets bored. */
+export const BORED_AFTER_SEC = 240;
+/** Climbing speed on its own silk thread, px/s. */
+const DANGLE_CLIMB_SPEED = 70;
+/** How high a bored spider climbs its thread, px. */
+const DANGLE_HEIGHT = 150;
+/** Prey closer than this is stalked (crouch, creep, freeze) before the final strike. */
+const STALK_DISTANCE = 210;
+/** A prey moving slower than this (px/s) can be stalked; a fast flier is simply chased. */
+const STALKABLE_PREY_SPEED = 60;
 
 /** At or above this fullness the spider stops hunting autonomous bugs until hunger drops below HUNGRY_RESUME_THRESHOLD. */
 export const FULL_SATIETY_THRESHOLD = 0.78;
@@ -157,6 +171,8 @@ function normalizeAngle(a: number): number {
   return a;
 }
 
+/** A goal near the play fence is kept this far inside it. */
+const FENCE_GOAL_MARGIN = 20;
 /**
  * Fraction to close per step for an easing written as "close `rate` of the gap each
  * 60 fps frame", so it settles at the same speed at 30, 60 or 240 fps.
@@ -195,6 +211,10 @@ export class SpiderBrain {
   private pounceEnd: Vec3 = { x: 0, y: 0, z: 0 };
   private pounceProgress = 0;
   private rappelAnchor: Vec3 | null = null;
+  /** Seconds awake and idle with nothing happening (see BORED_AFTER_SEC). */
+  private boredSec = 0;
+  /** Silk swing of a bored spider: where it started on the ground, and the phase. */
+  private dangle: { groundY: number; hangY: number; phase: 'go' | 'swing' | 'back'; swingSec: number } | null = null;
   private rappelSwingPhase = 0;
   private moltTriggered = false;
   private weaveTask: WeaveTask | null = null;
@@ -312,6 +332,40 @@ export class SpiderBrain {
     'CLIMB_WINDOW',
     'PEEK_BEHIND',
   ]);
+
+  /** States in which nothing is happening for the spider (boredom builds up). */
+  private static readonly IDLE_STATES: ReadonlySet<SpiderState> = new Set<SpiderState>(['IDLE_BREATHE', 'GROOM', 'WANDER']);
+
+  /**
+   * Boredom: awake, idle, nobody playing with it and the user not concentrating, for
+   * BORED_AFTER_SEC. Then it says so (onBored) and plays on its own: climbs its silk
+   * thread and swings. Food, petting, toys, calls and rides reset it.
+   */
+  private updateBoredom(dt: number, mode: InteractiveMode, bounds: PlayBounds, callbacks: SpiderCallbacks): void {
+    if (mode !== 'passive' || this.userFocus >= FOCUS_THRESHOLD) {
+      this.boredSec = 0;
+      return;
+    }
+    if (!SpiderBrain.IDLE_STATES.has(this.state)) return;
+    this.boredSec += dt;
+    if (this.boredSec < BORED_AFTER_SEC) return;
+    this.boredSec = 0;
+    callbacks.onBored?.(this.pet.id, this.pos.x, this.pos.y);
+    // Climbs up its thread when there is room above; near the top it lowers itself instead.
+    const up = Math.min(this.pos.y + DANGLE_HEIGHT, bounds.top - 24);
+    const down = Math.max(this.pos.y - DANGLE_HEIGHT, bounds.bottom + 24);
+    const climbs = up - this.pos.y >= this.pos.y - down;
+    const hangY = climbs ? up : down;
+    if (Math.abs(hangY - this.pos.y) < 50) return; // no room either way: it only says it
+    this.rappelAnchor = climbs
+      ? { x: this.pos.x, y: Math.min(hangY + 90, bounds.top - 4), z: 2 }
+      : { x: this.pos.x, y: this.pos.y, z: 2 };
+    this.rappelSwingPhase = 0;
+    this.dangle = { groundY: this.pos.y, hangY, phase: 'go', swingSec: 0 };
+    this.vel.x = 0;
+    this.vel.y = 0;
+    this.transitionTo('DANGLE', 30);
+  }
 
   setPlayZone(zone: PlayZone | null | undefined): void {
     this.playZone = zone ?? null;
@@ -479,6 +533,13 @@ export class SpiderBrain {
   }
 
   transitionTo(next: SpiderState, duration: number): void {
+    if (this.state === 'DANGLE' && next !== 'DANGLE') {
+      // Interrupted on the thread (scared, called...): drop the thread and land.
+      this.dangle = null;
+      this.rappelAnchor = null;
+      this.pitch = 0;
+      this.roll = 0;
+    }
     this.state = next;
     this.stateTimer = duration;
     this.pendingWeaveSite = null;
@@ -507,7 +568,7 @@ export class SpiderBrain {
       this.activeLedge = null;
       this.lastWindowSnapshot = null;
     }
-    if (next !== 'RAPPEL' && next !== 'POUNCE') {
+    if (next !== 'RAPPEL' && next !== 'POUNCE' && next !== 'DANGLE') {
       this.rappelAnchor = null;
     }
     if (next !== 'WEAVE_WEB' && this.weaveTask) {
@@ -537,7 +598,7 @@ export class SpiderBrain {
         to: { x: this.pos.x, y: this.pos.y, z: this.pos.z + 5 },
       };
     }
-    if (this.rappelAnchor && (this.state === 'RAPPEL' || this.state === 'POUNCE')) {
+    if (this.rappelAnchor && (this.state === 'RAPPEL' || this.state === 'POUNCE' || this.state === 'DANGLE')) {
       return { from: this.rappelAnchor, to: { ...this.pos, z: this.pos.z + 5 } };
     }
     return null;
@@ -552,6 +613,7 @@ export class SpiderBrain {
     // Riding the cursor already is the closest contact; a hover stroke must not knock it off.
     if (this.petCooldownSec > 0 || this.state === 'RIDE_CURSOR') return;
     this.petCooldownSec = 1.6;
+    this.boredSec = 0;
     this.transitionTo('HAPPY_DANCE', 2.4 * traitScale(this.traits.playfulness, 0.4));
     callbacks.onAffectionMotes?.(this.pos.x, this.pos.y, '#fbbf24');
     callbacks.onCareAction?.(this.pet.id, 'pet', this.pos.x, this.pos.y);
@@ -595,6 +657,7 @@ export class SpiderBrain {
 
   /** Starts (or resumes) wrapping, or eating if the prey is already fully wrapped. */
   private beginHandling(prey: PreyTarget): void {
+    this.boredSec = 0;
     prey.trapped = true;
     const wrapped = prey.wrapProgress ?? 0;
     if (wrapped >= 1) {
@@ -928,6 +991,8 @@ export class SpiderBrain {
     let happyDance = false;
     let sleeping = false;
 
+    this.updateBoredom(safeDt, mode, boundsNow, callbacks);
+
     if (
       (this.state === 'IDLE_BREATHE' || this.state === 'CURL_SLEEP') &&
       typeof this.pet.homeXNorm !== 'number'
@@ -938,6 +1003,52 @@ export class SpiderBrain {
     }
 
     switch (this.state) {
+      case 'DANGLE': {
+        // Bored: climbs its own silk thread, swings and kicks for a while, slides back down.
+        const d = this.dangle;
+        if (!d || !this.rappelAnchor) {
+          this.transitionTo('IDLE_BREATHE', 1.5);
+          break;
+        }
+        airborne = true;
+        this.vel.x = 0;
+        const sign = Math.sign(d.hangY - d.groundY);
+        if (d.phase === 'go') {
+          this.vel.y = sign * DANGLE_CLIMB_SPEED;
+          this.pos.y += this.vel.y * safeDt;
+          this.pitch = 0.5 * sign;
+          if ((this.pos.y - d.hangY) * sign >= 0) {
+            this.pos.y = d.hangY;
+            d.phase = 'swing';
+          }
+        } else if (d.phase === 'swing') {
+          this.vel.y = 0;
+          d.swingSec += safeDt;
+          this.rappelSwingPhase += safeDt * 2.4;
+          this.pos.x = this.rappelAnchor.x + Math.sin(this.rappelSwingPhase) * 14;
+          this.roll = Math.sin(this.rappelSwingPhase) * 0.22;
+          happyDance = d.swingSec > 1.2 && d.swingSec < 2.6;
+          if (d.swingSec > 4.2) d.phase = 'back';
+        } else {
+          this.vel.y = -sign * DANGLE_CLIMB_SPEED * 1.3;
+          this.pos.x += (this.rappelAnchor.x - this.pos.x) * perFrame(0.15, safeDt);
+          this.pos.y += this.vel.y * safeDt;
+          this.roll *= 1 - perFrame(0.15, safeDt);
+          if ((this.pos.y - d.groundY) * sign <= 0) {
+            this.pos.y = d.groundY;
+            this.pitch = 0;
+            this.roll = 0;
+            this.dangle = null;
+            this.rappelAnchor = null;
+            this.bodyVerticalVel = -30;
+            this.rig.scheduler.resetAllFeet(this.pos, this.heading);
+            this.transitionTo('IDLE_BREATHE', 1.8);
+          }
+        }
+        this.pos.z = 6;
+        break;
+      }
+
       case 'THREAT_DISPLAY': {
         // Raised front legs (groom clip) while facing the rival; then a short charge if it stays close.
         grooming = true;
@@ -1171,7 +1282,24 @@ export class SpiderBrain {
         const leadX = prey.x + (prey.vx ?? 0) * 0.14;
         const leadY = prey.y + (prey.vy ?? 0) * 0.14;
         const huntSpeed = Math.max(245, this.spec.runSpeed * 1.28) * this.pet.scale;
-        this.steerToward(leadX, leadY, huntSpeed, safeDt);
+        const preyDist = Math.hypot(prey.x - this.pos.x, prey.y - this.pos.y);
+        const preySpeed = Math.hypot(prey.vx ?? 0, prey.vy ?? 0);
+        if (preyDist < STALK_DISTANCE && preyDist > 96 && preySpeed < STALKABLE_PREY_SPEED && (prey.wrapProgress ?? 0) <= 0) {
+          // The hunter's approach: crouched, it creeps a few steps and freezes, creeps and freezes.
+          crouching = true;
+          const creeping = (this.timeSec * 1.5) % 1 < 0.6;
+          if (creeping) {
+            this.steerToward(leadX, leadY, this.spec.walkSpeed * 0.5 * this.pet.scale, safeDt);
+          } else {
+            this.vel.x = 0;
+            this.vel.y = 0;
+            this.heading = lerpAngle(this.heading, Math.atan2(prey.y - this.pos.y, prey.x - this.pos.x), safeDt * 6);
+          }
+          // Stalking is slow: give the hunt the time it needs.
+          this.stateTimer = Math.max(this.stateTimer, 1.5);
+        } else {
+          this.steerToward(leadX, leadY, huntSpeed, safeDt);
+        }
 
         const d = Math.hypot(prey.x - this.pos.x, prey.y - this.pos.y);
         if (d < 34) {
@@ -1429,8 +1557,18 @@ export class SpiderBrain {
         if (d > 14) {
           this.steerToward(gx, gy, this.spec.walkSpeed * 0.72, safeDt);
         } else {
-          this.vel.x = 0;
-          this.vel.y = 0;
+          // On the circle: glide along it with the slowly moving guard point instead of
+          // stopping and restarting every few frames (that stop-go read as trembling).
+          // The point is kept inside the play fence, so near it the mother simply waits.
+          const b = this.currentBounds(world.screenW, world.screenH);
+          const g = b.custom ? clampPointToBounds(gx, gy, b, FENCE_GOAL_MARGIN) : { x: gx, y: gy };
+          const k = perFrame(0.2, safeDt);
+          const nx = this.pos.x + (g.x - this.pos.x) * k;
+          const ny = this.pos.y + (g.y - this.pos.y) * k;
+          this.vel.x = (nx - this.pos.x) / safeDt;
+          this.vel.y = (ny - this.pos.y) / safeDt;
+          this.pos.x = nx;
+          this.pos.y = ny;
           this.heading = lerpAngle(this.heading, Math.atan2(ey - this.pos.y, ex - this.pos.x), safeDt * 4);
         }
         if (this.stateTimer <= 0) {
@@ -1633,6 +1771,7 @@ export class SpiderBrain {
     }
     this.transitionTo('COMPANION_PERCH', 7.0);
     this.answeringCall = true;
+    this.boredSec = 0;
     return true;
   }
 
@@ -1711,7 +1850,13 @@ export class SpiderBrain {
     'PEEK_BEHIND',
   ]);
 
-  private steerToward(tx: number, ty: number, speed: number, dt: number): void {
+  private steerToward(rawTx: number, rawTy: number, speed: number, dt: number): void {
+    // Never aim past the play fence: a goal outside it (an egg's guarding circle, a ledge
+    // end, the cursor) is approached up to the fence instead of walking in place against it.
+    const bounds = this.currentBounds();
+    const goal = bounds.custom ? clampPointToBounds(rawTx, rawTy, bounds, FENCE_GOAL_MARGIN) : { x: rawTx, y: rawTy };
+    const tx = goal.x;
+    const ty = goal.y;
     const dx = tx - this.pos.x;
     const dy = ty - this.pos.y;
     const dist = Math.hypot(dx, dy);
