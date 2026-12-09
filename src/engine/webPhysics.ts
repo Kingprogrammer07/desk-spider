@@ -115,6 +115,11 @@ export class WebSystem {
     return (this.stillFrames.get(web.id) ?? 0) >= SLEEP_AFTER_FRAMES;
   }
 
+  /** True when no web needs simulating (all settled, or none at all). */
+  allAsleep(): boolean {
+    return this.webs.every((w) => this.isAsleep(w));
+  }
+
   private wake(web: SilkWeb): void {
     this.stillFrames.set(web.id, 0);
     this.geometryDirty = true;

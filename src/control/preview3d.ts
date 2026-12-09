@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { getSpeciesSpec } from '../shared/species';
 import type { PetProfile } from '../shared/types';
-import { GlbSpiderRig, loadCachedGlb } from '../engine/glbSpiderRig';
+import { GlbSpiderRig } from '../engine/glbSpiderRig';
 import type { SpiderRigLike } from '../engine/spiderModel';
 import { CALM_FPS, FramePacer } from '../shared/framePacing';
 
@@ -117,9 +117,6 @@ export class PreviewStudio {
     ro.observe(container);
 
     this.loop(performance.now());
-    void loadCachedGlb('/models/black_widow.glb');
-    void loadCachedGlb('/models/jumping.glb');
-    void loadCachedGlb('/models/wolf.glb');
   }
 
   setPet(pet: PetProfile): void {

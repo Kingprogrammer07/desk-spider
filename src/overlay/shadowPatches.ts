@@ -130,3 +130,46 @@ export class ShadowPatches {
     this.mat.dispose();
   }
 }
+
+/** Shadow map resolution: enough for the fitted frustum below to match the old 2048 map. */
+export const SHADOW_MAP_SIZE = 1024;
+const FRUSTUM_PAD = 60;
+const MIN_HALF = 180;
+/** Frustum size steps (px), so it does not resize (and shimmer) every frame. */
+const HALF_STEP = 64;
+
+export interface ShadowFrustum {
+  cx: number;
+  cy: number;
+  /** Half-width of the square shadow camera, in world px. */
+  half: number;
+}
+
+/**
+ * The smallest square shadow camera around every caster (a circle bound, so it holds for
+ * any light direction). The full-screen camera spread a 2048 map over the whole desktop;
+ * fitted to where the spiders are, a 1024 map gives the same or sharper shadows. The
+ * centre snaps to whole shadow texels so edges do not crawl as spiders move.
+ */
+export function fitShadowFrustum(casters: readonly ShadowCaster[], drift: { x: number; y: number }): ShadowFrustum | null {
+  if (casters.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const c of casters) {
+    const p = patchFor(c, drift);
+    minX = Math.min(minX, p.cx - p.side / 2);
+    maxX = Math.max(maxX, p.cx + p.side / 2);
+    minY = Math.min(minY, p.cy - p.side / 2);
+    maxY = Math.max(maxY, p.cy + p.side / 2);
+  }
+  const radius = Math.hypot(maxX - minX, maxY - minY) / 2 + FRUSTUM_PAD;
+  const half = Math.max(MIN_HALF, Math.ceil(radius / HALF_STEP) * HALF_STEP);
+  const texel = (2 * half) / SHADOW_MAP_SIZE;
+  return {
+    cx: Math.round((minX + maxX) / 2 / texel) * texel,
+    cy: Math.round((minY + maxY) / 2 / texel) * texel,
+    half,
+  };
+}

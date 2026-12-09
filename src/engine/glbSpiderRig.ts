@@ -15,6 +15,27 @@ export type GlbAnimState = 'Idle' | 'Walk' | 'Pounce' | 'Groom' | 'HappyDance' |
 const glbCache = new Map<string, Promise<GLTF | null>>();
 let sharedLoader: GLTFLoader | null = null;
 
+/**
+ * Drops a cached model and frees its GPU buffers and textures. Only call it when nothing
+ * in the scene uses that model any more (e.g. the last spider of a species left).
+ */
+export function releaseCachedGlb(url: string): void {
+  const cached = glbCache.get(url);
+  if (!cached) return;
+  glbCache.delete(url);
+  void cached.then((gltf) => {
+    gltf?.scene.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      obj.geometry.dispose();
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        for (const value of Object.values(m)) if (value instanceof THREE.Texture) value.dispose();
+        m.dispose();
+      }
+    });
+  });
+}
+
 /** Load and cache a .glb asset safely; resolves null in headless/Node environments or on network error. */
 export function loadCachedGlb(url: string): Promise<GLTF | null> {
   const cached = glbCache.get(url);

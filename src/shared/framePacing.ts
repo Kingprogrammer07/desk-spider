@@ -6,6 +6,8 @@
 export const ACTIVE_FPS = 60;
 /** Nothing moving and nobody near: half rate is indistinguishable and halves the cost. */
 export const CALM_FPS = 30;
+/** Every spider asleep, no insects, webs at rest: only slow breathing moves. */
+export const DORMANT_FPS = 10;
 /** Paused or hidden behind a fullscreen app: only keep the loop alive. */
 export const PAUSED_FPS = 4;
 

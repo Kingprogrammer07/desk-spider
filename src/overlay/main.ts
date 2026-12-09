@@ -1,4 +1,4 @@
-import { ACTIVE_FPS, CALM_FPS, FramePacer, PAUSED_FPS } from '../shared/framePacing';
+import { ACTIVE_FPS, CALM_FPS, DORMANT_FPS, FramePacer, PAUSED_FPS } from '../shared/framePacing';
 import './style.css';
 import * as THREE from 'three';
 import { invoke } from '@tauri-apps/api/core';
@@ -25,7 +25,7 @@ import {
   pointInBounds,
   resolvePlayBounds,
 } from '../engine/playZone';
-import { GlbSpiderRig, loadCachedGlb } from '../engine/glbSpiderRig';
+import { GlbSpiderRig, releaseCachedGlb } from '../engine/glbSpiderRig';
 import { SpiderBrain } from '../engine/spiderAI';
 import { createExuviaGhost, type ExuviaGhost } from '../engine/spiderModel';
 import {
@@ -41,7 +41,7 @@ import { UserActivityTracker } from '../engine/userActivity';
 import { BubbleDirector, type BubbleEvent } from '../engine/bubbleDirector';
 import { FOCUS_THRESHOLD } from '../engine/activityPlanner';
 import { typingSpot } from '../engine/typingSpot';
-import { type ShadowCaster, ShadowPatches } from './shadowPatches';
+import { SHADOW_MAP_SIZE, type ShadowCaster, ShadowPatches, fitShadowFrustum, shadowDrift } from './shadowPatches';
 import { SpeechBubbles } from './speechBubbles';
 import { bubbleText, type BubbleContext } from './bubbleText';
 import { findClashes, findFriendlyGreeting, type TerritorySpider } from '../engine/territory';
@@ -197,6 +197,27 @@ function showBubbleText(petId: string, text: string, nowMs: number): void {
   audio.playChatterBlips(entry.brain.pos.x / screenW, Math.ceil(words * 1.5), VOICE_HZ[entry.brain.pet.species]);
 }
 
+/** Where the key light sits relative to the point it aims at (set by updateViewport). */
+const keyLightOffset = new THREE.Vector3();
+let lastFrustumKey = '';
+
+/** Aims the shadow camera only at the area where something casts a shadow. */
+function fitShadowCamera(casters: readonly ShadowCaster[]): void {
+  const f = fitShadowFrustum(casters, shadowDrift(keyLight.position, keyLight.target.position));
+  if (!f) return;
+  const key = `${f.cx}|${f.cy}|${f.half}`;
+  if (key === lastFrustumKey) return;
+  lastFrustumKey = key;
+  keyLight.target.position.set(f.cx, f.cy, 0);
+  keyLight.position.copy(keyLight.target.position).add(keyLightOffset);
+  const cam = keyLight.shadow.camera;
+  cam.left = -f.half;
+  cam.right = f.half;
+  cam.top = f.half;
+  cam.bottom = -f.half;
+  cam.updateProjectionMatrix();
+}
+
 /** Shadow square side per px of personal-space radius (legs reach ~0.9 r, plus the body). */
 const SPIDER_SHADOW_SPAN = 2.6;
 const INSECT_SHADOW_SIZE = 40;
@@ -233,6 +254,16 @@ function isSceneCalm(cursor: { x: number; y: number }): boolean {
     if (Math.hypot(brain.pos.x - cursor.x, brain.pos.y - cursor.y) < CALM_CURSOR_DISTANCE) return false;
   }
   return true;
+}
+
+/**
+ * Nearly nothing moves: every spider is curled up asleep, no insect is out and every web
+ * has settled. Sleep breathing looks the same at DORMANT_FPS.
+ */
+function isSceneDormant(): boolean {
+  if (insects.bugs.length > 0 || !webs.allAsleep()) return false;
+  for (const { brain } of brains.values()) if (brain.state !== 'CURL_SLEEP') return false;
+  return brains.size > 0;
 }
 
 /** The user is concentrating: typing steadily (focus mode on) or inside a pomodoro work block. */
@@ -309,7 +340,7 @@ const keyLight = new THREE.DirectionalLight(0xfffbeb, 2.25);
 keyLight.position.set(screenW * 0.62, screenH * 0.85, 680);
 keyLight.target.position.set(screenW * 0.5, screenH * 0.5, 0);
 keyLight.castShadow = true;
-keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
 keyLight.shadow.camera.near = 100;
 keyLight.shadow.camera.far = 1100;
 keyLight.shadow.camera.left = -screenW * 0.65;
@@ -326,6 +357,7 @@ scene.add(rimLight);
 
 const shadowPatches = new ShadowPatches(scene, 0.34);
 shadowPatches.setLight(keyLight.position, keyLight.target.position);
+keyLightOffset.copy(keyLight.position).sub(keyLight.target.position);
 
 // Laser dot mesh for interactive LaserToy mode
 const laserGroup = new THREE.Group();
@@ -494,6 +526,8 @@ function updateViewport(w: number, h: number): void {
   renderer.setSize(screenW, screenH);
   keyLight.position.set(screenW * 0.62, screenH * 0.85, 680);
   keyLight.target.position.set(screenW * 0.5, screenH * 0.5, 0);
+  keyLightOffset.copy(keyLight.position).sub(keyLight.target.position);
+  lastFrustumKey = '';
   shadowPatches.setLight(keyLight.position, keyLight.target.position);
   keyLight.shadow.camera.left = -screenW * 0.65;
   keyLight.shadow.camera.right = screenW * 0.65;
@@ -549,6 +583,12 @@ function syncPets(pets: PetProfile[]): void {
       draglines.updateLine(id, null, null);
       brains.delete(id);
     }
+  }
+
+  // A species nobody has any more: free its model's textures and buffers.
+  const usedSpecies = new Set(pets.map((p) => p.species));
+  for (const species of ['jumping', 'wolf', 'black_widow'] as const) {
+    if (!usedSpecies.has(species)) releaseCachedGlb(`/models/${species}.glb`);
   }
 }
 
@@ -910,6 +950,7 @@ async function init(): Promise<void> {
   const pacer = new FramePacer();
   /** Last frame had nothing moving and no cursor near a spider: run at CALM_FPS. */
   let sceneCalm = false;
+  let sceneDormant = false;
   /** The resting (paused / fullscreen) scene has been drawn and needs no redraw. */
   let restingDrawn = false;
   let laserPlayAccumSec = 0;
@@ -918,7 +959,8 @@ async function init(): Promise<void> {
   const tick = (nowMs: number) => {
     requestAnimationFrame(tick);
     const resting = config.paused || (config.hideOnFullscreen && latestSnap.fullscreenActive);
-    const step = pacer.tick(nowMs, resting ? PAUSED_FPS : sceneCalm ? CALM_FPS : ACTIVE_FPS);
+    const fps = resting ? PAUSED_FPS : sceneDormant && sceneCalm ? DORMANT_FPS : sceneCalm ? CALM_FPS : ACTIVE_FPS;
+    const step = pacer.tick(nowMs, fps);
     if (step === null) return;
     // Nothing moves while resting: draw the frozen scene once, then just keep polling.
     if (resting && restingDrawn) return;
@@ -1184,6 +1226,7 @@ async function init(): Promise<void> {
               say(pid, 'gift');
               audio.playHappyTrill(gx / screenW);
             },
+            onBored: (pid) => say(pid, 'bored'),
             onCuriousWave: (_pid, wx, wy) => {
               eggSacs.emitAffectionMotes(wx, wy, '#fef08a', 4);
             },
@@ -1227,6 +1270,7 @@ async function init(): Promise<void> {
         }
       }
       sceneCalm = isSceneCalm(cursorWorld);
+      sceneDormant = isSceneDormant();
     } else {
       petTooltip.update(null, screenW);
       tooltipPetId = null;
@@ -1234,7 +1278,9 @@ async function init(): Promise<void> {
       sceneCalm = false;
     }
 
-    shadowPatches.update(shadowCasters());
+    const casters = shadowCasters();
+    shadowPatches.update(casters);
+    fitShadowCamera(casters);
     renderer.render(scene, camera);
   };
 
@@ -1242,9 +1288,8 @@ async function init(): Promise<void> {
   // Chromium/WebView2 windows can throttle requestAnimationFrame until shown.
   renderer.render(scene, camera);
   await invoke('overlay_ready');
-  for (const kind of ['fruit_fly', 'mosquito', 'moth', 'firefly'] as const) {
-    void loadCachedGlb(`/models/insect_${kind}.glb`);
-  }
+  // Insect models load when the first insect of that kind appears (insects.ts), so a
+  // kind that never shows up never takes memory.
   requestAnimationFrame(tick);
 }
 

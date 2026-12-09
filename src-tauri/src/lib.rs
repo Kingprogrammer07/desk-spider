@@ -443,6 +443,8 @@ fn spawn_win32_telemetry(app: AppHandle) {
         let mut last_fs_state = false;
 
         let mut last_sent: Option<win32_tracker::DesktopSnapshot> = None;
+        let mut last_change = Instant::now();
+        const IDLE_AFTER: Duration = Duration::from_secs(1);
         loop {
             let now_instant = Instant::now();
             let dt = (now_instant - prev_instant).as_secs_f64().clamp(0.008, 0.25);
@@ -497,12 +499,23 @@ fn spawn_win32_telemetry(app: AppHandle) {
             }
 
             if !hidden_by_user && !should_hide_fs && snapshot_worth_sending(last_sent.as_ref(), &snap) {
+                // A heartbeat resend is not a change; anything else is.
+                let changed = last_sent
+                    .as_ref()
+                    .is_none_or(|p| win32_tracker::DesktopSnapshot { timestamp_ms: snap.timestamp_ms, ..p.clone() } != snap);
+                if changed {
+                    last_change = Instant::now();
+                }
                 let _ = app.emit_to("overlay", "desktop-snapshot", &snap);
                 last_sent = Some(snap);
             }
 
+            // A still desktop (no cursor, window or input change for a second) is polled at
+            // 20 Hz instead of 60; the first change brings it straight back to 60.
             let sleep_ms = if hidden_by_user || should_hide_fs || cfg.paused {
                 180
+            } else if last_change.elapsed() > IDLE_AFTER {
+                50
             } else {
                 16
             };
