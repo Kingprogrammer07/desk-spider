@@ -23,6 +23,7 @@ All coding agents operating in this repository MUST follow these invariants stri
 - **Keep safety fallbacks & hotkeys intact.** Never remove `WindowEvent::Focused(false)` auto-revert to `InteractiveMode::Passive`, nor `Esc` / right-click / HUD-click exit handlers in `src/overlay/main.ts` (if `Pet`/`Laser`/`Bait`/`Zone` sticks while unfocused, Windows desktop input locks up). Preserve all global hotkeys in `lib.rs` / `tray.rs`: `Ctrl+Alt+S` (show/hide), `Ctrl+Alt+L` (laser), `Ctrl+Alt+P` (petting), `Ctrl+Alt+F` (drop bug), `Ctrl+Alt+O` (open Terrarium), `Ctrl+Alt+C` (`call_pets`).
 - **Preserve WebView audio flags.** Keep `additional_browser_args("--autoplay-policy=no-user-gesture-required")` in `overlay.rs` and `tauri.conf.json` so Web Audio clicks/trills play on click-through overlays without user gesture blocking.
 - **Fullscreen detection precision.** `win32_tracker.rs` MUST hide only on `QUNS_RUNNING_D3D_FULL_SCREEN` or `QUNS_PRESENTATION_MODE` (or full-monitor window cover). Never hide on `QUNS_BUSY` alone (triggered by Windows Focus Assist).
+- **Telemetry Thread (`lib.rs` `spawn_win32_telemetry`).** Read only `TelemetrySwitches` from the config each tick (never clone the whole config), send a `desktop-snapshot` only when `snapshot_worth_sending` (changed, or 1 s heartbeat), and poll at 20 Hz after 1 s without change (60 Hz otherwise).
 - **Strict Privacy & Caret Tracking (`win32_tracker.rs`, `screen_watch.rs`, `typingSpot.ts`).** Input vibration (`GetLastInputInfo`), luminance flash detection, and focused text caret geometry (`CaretRect`, `MAX_CARET_W = 400`, `MAX_CARET_H = 200`) MUST remain ephemeral / RAM-only coordinates. Never read, log, or record typed characters, UI Automation text, window titles, OCR text, or desktop screenshots.
 - **Photo Album Safety (`album.rs`, `lib.rs`).** `save_album_photo` (kept `#[tauri::command(async)]`) MUST only save PNG portraits from the Terrarium 3D preview (`PreviewStudio`), never the desktop. Preserve PNG signature checks, `MAX_PHOTO_BYTES` (`8 MiB`), `MAX_PHOTOS` (`500`), path-traversal sanitization (`safe_file_stem`), and `OpenOptions::create_new(true)`.
 - **Optional AI Chat Security (`src-tauri/src/ai/`, `src/control/aiChatPanel.ts`):**
@@ -47,18 +48,30 @@ All coding agents operating in this repository MUST follow these invariants stri
   - Never call `.geometry.dispose()` or `.material.dispose()` on `userData.sharedAsset === true` meshes in `insects.ts` or `glbSpiderRig.ts`, or removing one entity corrupts shared GPU buffers for the entire species.
 - **GPU Shadow & Frame-Pacing Budget (`shadowPatches.ts`, `framePacing.ts`, `overlay/main.ts`, `control/main.ts`):**
   - Overlay desk shadows MUST use `ShadowPatches` (per-caster merged rectangles, `EDGE_PAD = 24`) — NEVER revert to a full-screen `shadowPlane` — and preserve `OVERLAY_MSAA = (window.devicePixelRatio || 1) < 1.5`.
-  - Preserve `FramePacer` (`ACTIVE_FPS = 60`, `CALM_FPS = 30`, `PAUSED_FPS = 4`) and static `restingDrawn` skip in `src/overlay/main.ts`.
+  - Preserve `FramePacer` (`ACTIVE_FPS = 60`, `CALM_FPS = 30`, `DORMANT_FPS = 10` when every spider sleeps with no insects and all webs asleep, `PAUSED_FPS = 4`) and static `restingDrawn` skip in `src/overlay/main.ts`.
+  - Keep the shadow camera fitted to the casters each frame (`fitShadowFrustum`, `SHADOW_MAP_SIZE = 1024`, texel-snapped centre) instead of a full-screen 2048 map.
   - Keep Terrarium `PreviewStudio` lazily created via `ensureStudio()` only while visible/focused (`!document.hidden`), and disposed cleanly when rebuilding for language changes.
+  - The Terrarium (`control`) window has `"create": false`: `show_control_window` (`overlay.rs`) creates it on demand and closing destroys it (frees its WebView2 renderer). Never go back to creating it hidden at startup or hiding it on close.
+  - Models: insect GLBs load lazily on first spawn; `releaseCachedGlb` frees a species nobody has. Keep the original PNG textures: KTX2/Basis (ETC1S) re-encoding was tried and reverted because it visibly degraded the spiders.
 - **Headless / Vitest Guard:** Tests run in Node without `window`, `document`, `fetch`, or WebGL2. Keep synchronous procedural fallback working cleanly when `loadCachedGlb` returns `null` and guard `document` / `AudioContext` access (`typeof window === 'undefined'`).
 
 ## 5. Physics, Gameplay, Multi-Spider Ecology & Blender Export Rules
 
 - **Solid-Support Webs & Progressive Physics (`webSites.ts`, `webPhysics.ts`, `spiderAI.ts`, `insects.ts`):**
-  - Autonomous webs MUST only be placed on solid supports (`screen_corner` or `gap_span` via `findWebSite` / `listWebSites`, never floating over open space or covered windows) and woven progressively (`WEAVE_WEB` -> `layRadialSpoke` / `laySpiralSegment`).
+  - Autonomous webs MUST only be placed on solid supports (`screen_corner` or `gap_span` via `findWebSite` / `listWebSites`, never floating over open space or covered windows) and woven progressively (`WEAVE_WEB` -> `beginSheetWeb` -> `layPlannedStrand`): radials to mooring points spread along the walls (`MOORING_SPACING = 55`, `MAX_SPOKES = 12`), rings between neighbouring radials that NEVER bridge the open mouth (`MAX_RING_GAP_RAD`, 100°).
+  - Strands render as screen-facing soft-edged ribbons (`SILK_WIDTH`, `silkEdgeTexture`), not cylinders. Settled webs sleep (`stillFrames`, `SLEEP_AFTER_FRAMES = 45`, `allAsleep()`): anything that changes a web (new strand, pluck, cut, impulse, moving anchor window, removal) MUST call `wake()` / mark `geometryDirty`, or it will not move or redraw.
+  - A web owner lives in her web (`go_to_web` / `wait_at_hub` scores in `activityPlanner.ts`); keep wandering damped while she owns an intact web.
   - Trapped insects MUST detach immediately whenever `!webs.hasIntactSilkAt(...)`; cocoon wrapping (`WRAP_PREY`) finishes prey via `handlerId` ownership without abandoning wraps.
 - **Satiety, Home Retreats & Demand-Driven Insects (`spiderAI.ts`, `insects.ts`, `homeRetreat3d.ts`):**
   - Preserve `FULL_SATIETY_THRESHOLD` (`0.78`) / `HUNGRY_RESUME_THRESHOLD` (`0.68`) hysteresis so full spiders stop chasing autonomous bugs, and preserve satiety-driven bug spawning (`liveCap = 0` when all spiders are full) + natural ambient exit so idle GPU/CPU drops near zero.
   - Keep `HomeRetreatSystem` shadows disabled (`castShadow = false`, `receiveShadow = false`) and minimal static geometry; jumping/wolf home retreats MUST NOT populate `WebSystem` capture webs (`webs.webs`).
+- **Play Zone (`playZone.ts`, `settings.rs` `sanitize_play_zone`, `spiderAI.ts`):**
+  - A drawn zone is kept as drawn: `MIN_PLAY_ZONE_NORM = 0.05` (Rust) mirrors `MIN_ZONE_NORM` (TS), 140x120 px drawing minimum (`MIN_ZONE_W_PX` / `MIN_ZONE_H_PX`).
+  - Never teleport a spider into the zone: `keepInsidePlayZone` stops one that steps over the fence from inside and walks an outside one in. `steerToward` clamps every goal inside the fence (`FENCE_GOAL_MARGIN`) so no state walks in place against it.
+- **Egg Sacs, Boredom & Hunting (`spiderAI.ts`):**
+  - The mother picks the egg spot (`eggSite`: own web above the hub, else home nook, else a sheltered nook), walks there (`pendingEggGoal`) and spins; the Terrarium only dispatches `lay_egg`, never a random position.
+  - Boredom: `BORED_AFTER_SEC = 240` idle -> `onBored` bubble + `DANGLE` silk swing; food, petting, toys and calls reset it. `transitionTo` MUST keep `rappelAnchor` for `DANGLE` and clear it when leaving.
+  - Slow/resting prey within `STALK_DISTANCE` is stalked (crouch, creep, freeze) before the strike.
 - **Multi-Spider Crowding, Territory & Typing Avoidance (`crowding.ts`, `territory.ts`, `typingSpot.ts`, `focusZone.ts`):**
   - Preserve `avoidanceDirection` / `personalRadius` / `targetTaken` crowd steering, `findClashes` non-lethal territory displays (`CLASH_COOLDOWN_SEC = 25`), and `typingSpot` (`BEHIND = 140`, `AHEAD = 240`, `ABOVE_BELOW = 70`, `TYPING_IDLE_SEC = 45`) + `focusZone` avoidance.
 - **Daily Progression, Trust & Lifecycle (`settings.rs`, `trust.ts`, `personality.ts`, `journal.rs`):**
