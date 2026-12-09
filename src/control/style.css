@@ -180,6 +180,7 @@ body {
 
 .header-bar > * {
   position: relative;
+  min-width: 0;
 }
 
 .brand-title {
@@ -709,6 +710,28 @@ input[type="range"] {
 .family-meta {
   margin-left: 8px;
   color: var(--muted);
+}
+
+.creator-line {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.creator-link {
+  color: var(--info-text);
+  text-decoration: none;
+  word-break: break-word;
+}
+
+.creator-link:hover {
+  text-decoration: underline;
+}
+
+.creator-credit-bar {
+  margin: 0 0 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
 }
 
 .credits-list {

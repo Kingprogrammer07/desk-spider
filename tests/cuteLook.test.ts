@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CREATOR_URL } from '../src/control/credits';
 import { bootTheme, isTheme, savedTheme } from '../src/control/theme';
 import { CUTE_TINTS, isCuteTint } from '../src/shared/tints';
 import { en } from '../src/shared/locales/en';
@@ -45,5 +46,10 @@ describe('Terrarium theme', () => {
     const mapStore = (rec: Record<string, string>) => ({ getItem: (k: string) => rec[k] ?? null });
     expect(bootTheme(mapStore({ 'deskSpider.theme': 'light' }))).toBe('dark');
     expect(bootTheme(mapStore({ 'deskSpider.theme': 'light', 'deskSpider.themeExplicit': '1' }))).toBe('light');
+  });
+
+  it('exposes the https creator credit URL cleanly for Terrarium links', () => {
+    expect(CREATOR_URL).toBe('https://t.me/java_strong');
+    expect(CREATOR_URL.startsWith('https://')).toBe(true);
   });
 });

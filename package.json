@@ -2,6 +2,12 @@
   "name": "desk-spider-pet",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
+  "author": "https://t.me/java_strong",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kingprogrammer07/desk-spider.git"
+  },
   "description": "Photorealistic 3D procedural desktop spider pet for Windows",
   "type": "module",
   "scripts": {

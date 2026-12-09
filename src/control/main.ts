@@ -7,7 +7,7 @@ import { trustTier, trustTierLabel } from '../shared/trust';
 import { LANGS, LANG_NAMES, getLang, isLang, setLang, t, translateError, type MessageKey } from '../shared/i18n';
 import { renderLifeStory } from './lifeStory';
 import { buildFamilyForest, renderFamilyForest } from './familyTree';
-import { renderCredits } from './credits';
+import { renderCreatorLine, renderCredits } from './credits';
 import { MAX_SPIDERS } from '../shared/limits';
 import { renderFact, renderSpeciesScience } from './sciencePanel';
 import { assistantCardHtml, renderAssistantState, wireAssistantCard } from './assistantPanel';
@@ -93,6 +93,7 @@ function render(): void {
             <div>
               <h1 class="brand-title">Desk Spider Pet</h1>
               <p class="brand-sub">${t('app.subtitle')}</p>
+              <div id="creator-header"></div>
             </div>
             <span id="status-pill" class="status-pill"></span>
           </div>
@@ -310,6 +311,7 @@ function render(): void {
 
     ensureStudio();
     wireStaticEvents();
+    renderCreatorLine(document.getElementById('creator-header')!);
     renderCredits(document.getElementById('credits')!);
     wireAssistantCard(() => assistantState, { getConfig: () => config, saveConfig: queueSave });
     wireAiCard({ getConfig: () => config, getPet: getSelectedPet, saveConfig: queueSave });
