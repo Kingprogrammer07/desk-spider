@@ -5,6 +5,7 @@ import type {
   InteractiveMode,
   Personality,
   PetProfile,
+  PlayZone,
   ScreenFlash,
   SpeciesSpec,
 } from '../shared/types';
@@ -30,6 +31,7 @@ import type { Vec3 } from './ikGait';
 import { CALLABLE_TRUST, RIDE_CURSOR_TRUST } from '../shared/trust';
 import { SPIDER_SCIENCE } from '../shared/science';
 import type { SpiderRigLike } from './spiderModel';
+import { type PlayBounds, clampPointToBounds, pointInBounds, resolvePlayBounds } from './playZone';
 import type { SilkWeb, WebSystem } from './webPhysics';
 import { SAME_SITE_RADIUS, findWebSite, listWebSites, type WebSite } from './webSites';
 import type { PeekSpot, WindowLedge, WindowWorld } from './windowWorld';
@@ -133,17 +135,19 @@ const NEUTRAL_PERSONALITY: Personality = {
   laziness: 0.5,
 };
 
-/** Closest point on the screen border, `inset` px inside it. */
-function nearestScreenEdgePoint(pos: Vec3, screenW: number, screenH: number, inset: number): { x: number; y: number } {
-  const x = Math.max(inset, Math.min(screenW - inset, pos.x));
-  const y = Math.max(inset, Math.min(screenH - inset, pos.y));
+/** Closest point on the active boundary border, `inset` px inside it. */
+function nearestBoundsEdgePoint(pos: Vec3, b: PlayBounds, inset: number): { x: number; y: number } {
+  const safeInsetX = Math.min(inset, b.w * 0.35);
+  const safeInsetY = Math.min(inset, b.h * 0.35);
+  const x = Math.max(b.left + safeInsetX, Math.min(b.right - safeInsetX, pos.x));
+  const y = Math.max(b.bottom + safeInsetY, Math.min(b.top - safeInsetY, pos.y));
   const options = [
-    { d: x, p: { x: inset, y } },
-    { d: screenW - x, p: { x: screenW - inset, y } },
-    { d: y, p: { x, y: inset } },
-    { d: screenH - y, p: { x, y: screenH - inset } },
+    { d: x - b.left, p: { x: b.left + safeInsetX, y } },
+    { d: b.right - x, p: { x: b.right - safeInsetX, y } },
+    { d: y - b.bottom, p: { x, y: b.bottom + safeInsetY } },
+    { d: b.top - y, p: { x, y: b.top - safeInsetY } },
   ];
-  options.sort((a, b) => a.d - b.d);
+  options.sort((a, bOpt) => a.d - bOpt.d);
   return options[0].p;
 }
 
@@ -242,6 +246,10 @@ export class SpiderBrain {
   private home: { x: number; y: number };
   /** Rival it is displaying at (THREAT_DISPLAY). */
   private rival: { x: number; y: number } | null = null;
+  /** Latest configured play boundary; screen dimensions come live from WindowWorld. */
+  private playZone: PlayZone | null | undefined = null;
+  private lastScreenW = 1707;
+  private lastScreenH = 960;
 
   private readonly wrapDuration = 2.4;
   private readonly feedDuration = 4.2;
@@ -270,6 +278,49 @@ export class SpiderBrain {
     this.pickRandomWanderTarget(1600, 900);
   }
 
+  /** Stores the normalized user boundary; bounds follow WindowWorld dimensions automatically. */
+  /**
+   * The play boundary is a wall for a spider inside it. A spider that is outside (the
+   * user just drew a zone elsewhere) is never teleported: it walks in, which looks
+   * natural and keeps webs, prey and the gait consistent.
+   */
+  private keepInsidePlayZone(bounds: PlayBounds, startX: number, startY: number): void {
+    if (pointInBounds(this.pos.x, this.pos.y, bounds)) return;
+    const wasInside = pointInBounds(startX, startY, bounds);
+    if (wasInside) {
+      // Stepped over the fence this frame: stop at it.
+      const c = clampPointToBounds(this.pos.x, this.pos.y, bounds, 0);
+      this.pos.x = c.x;
+      this.pos.y = c.y;
+      return;
+    }
+    if (SpiderBrain.WALK_HOME_STATES.has(this.state) && !pointInBounds(this.targetPos.x, this.targetPos.y, bounds, 1)) {
+      const entry = clampPointToBounds(this.pos.x, this.pos.y, bounds, 48);
+      this.targetPos = { x: entry.x, y: entry.y, z: 0 };
+      if (this.state !== 'WANDER') this.transitionTo('WANDER', 10);
+    }
+  }
+
+  /** States a spider outside the play zone may be pulled out of to walk back in. */
+  private static readonly WALK_HOME_STATES: ReadonlySet<SpiderState> = new Set<SpiderState>([
+    'IDLE_BREATHE',
+    'GROOM',
+    'WANDER',
+    'COMPANION_PERCH',
+    'CURL_SLEEP',
+    'MORNING_GREET',
+    'CLIMB_WINDOW',
+    'PEEK_BEHIND',
+  ]);
+
+  setPlayZone(zone: PlayZone | null | undefined): void {
+    this.playZone = zone ?? null;
+  }
+
+  private currentBounds(screenW = this.lastScreenW, screenH = this.lastScreenH): PlayBounds {
+    return resolvePlayBounds(this.playZone, screenW, screenH);
+  }
+
   /** True when the spider is comfortably full and has paused hunting. */
   get isSated(): boolean {
     return this.sated;
@@ -287,8 +338,11 @@ export class SpiderBrain {
     }
   }
 
-  /** Sends this spider to claim and build a fresh species-authentic home nook. */
-  triggerBuildHome(world: WindowWorld): boolean {
+  /** Sends this spider to claim and build a fresh species-authentic home nook (or corner cobweb for weavers). */
+  triggerBuildHome(world: WindowWorld, webs?: WebSystem): boolean {
+    if (this.buildsCaptureWebs && webs && this.triggerWeaveWeb(world, webs)) {
+      return true;
+    }
     const spot = this.pickHomeSpot(world);
     const estSec =
       Math.hypot(spot.x - this.pos.x, spot.y - this.pos.y) /
@@ -366,17 +420,24 @@ export class SpiderBrain {
   }
 
   private pickHomeSpot(world: WindowWorld): { x: number; y: number } {
+    const b = this.currentBounds(world.screenW, world.screenH);
     const sw = Math.max(400, world.screenW);
     const sh = Math.max(300, world.screenH);
-    const hadHomeLeft = typeof this.pet.homeXNorm === 'number' && this.pet.homeXNorm < 0.5;
-    const leftSide =
-      typeof this.pet.homeXNorm === 'number' ? !hadHomeLeft : this.pos.x < sw * 0.5;
-    const marginX = 56 + this.rand() * 90;
-    const x = leftSide ? marginX : sw - marginX;
+    const midX = (b.left + b.right) * 0.5;
+    const hasHomeInBounds =
+      typeof this.pet.homeXNorm === 'number' &&
+      pointInBounds(this.pet.homeXNorm * sw, (this.pet.homeYNorm ?? 0.5) * sh, b, 6);
+    const hadHomeLeft = hasHomeInBounds && (this.pet.homeXNorm as number) * sw < midX;
+    const leftSide = hasHomeInBounds ? !hadHomeLeft : this.pos.x < midX;
+    const edgeX = b.custom ? 32 : Math.max(sw * 0.042, 40);
+    const marginX = Math.min(b.w * 0.35, edgeX + this.rand() * 18);
+    const x = leftSide ? b.left + marginX : b.right - marginX;
     // Jumping spiders pick high corner silk-tent spots; wolf spiders claim ground-level corner dens; widows prefer upper corners.
     const topBand = this.spec.id === 'jumping' || (this.spec.id === 'black_widow' && this.rand() < 0.7);
-    const y = topBand ? sh - (58 + this.rand() * 82) : 52 + this.rand() * 72;
-    return { x, y };
+    const edgeY = b.custom ? 28 : Math.max(sh * 0.042, 36);
+    const marginY = Math.min(b.h * 0.35, edgeY + this.rand() * 16);
+    const y = topBand ? b.top - marginY : b.bottom + marginY;
+    return clampPointToBounds(x, y, b, 24);
   }
 
   /** May take part in a territorial clash now (not while eating, molting, weaving, riding...). */
@@ -390,9 +451,10 @@ export class SpiderBrain {
     this.rival = { x: rival.x, y: rival.y };
   }
 
-  /** Lost a clash: back away from the winner. */
+  /** Lost a clash: back away from the winner inside active bounds. */
   yieldTo(winner: { x: number; y: number }, world: WindowWorld): void {
-    const goal = computeFleeTarget(this.pos, winner, world.screenW, world.screenH, 200 + this.rand() * 80);
+    const raw = computeFleeTarget(this.pos, winner, world.screenW, world.screenH, 200 + this.rand() * 80);
+    const goal = clampPointToBounds(raw.x, raw.y, this.currentBounds(world.screenW, world.screenH), 28);
     this.transitionTo('FLEE', 1.6);
     this.targetPos = { x: goal.x, y: goal.y, z: 0 };
     // Settle somewhere new rather than walking straight back into the winner's ground.
@@ -515,13 +577,17 @@ export class SpiderBrain {
       world.screenH,
       world.windows,
       this.blockedWebSpots(webs),
+      this.currentBounds(world.screenW, world.screenH),
     );
     if (!site) return false;
     const start = site.anchors[0];
-    if (Math.hypot(start.x - this.pos.x, start.y - this.pos.y) < WEAVE_ARRIVE_RADIUS) {
+    const dist = Math.hypot(start.x - this.pos.x, start.y - this.pos.y);
+    if (dist < WEAVE_ARRIVE_RADIUS) {
       return this.startWeaving(site, webs);
     }
-    this.transitionTo('WANDER', 14.0);
+    const walkSpeed = Math.max(40, this.spec.walkSpeed * this.pet.scale);
+    const estSec = dist / walkSpeed;
+    this.transitionTo('WANDER', Math.max(14.0, estSec + 6.0));
     this.targetPos = { x: start.x, y: start.y, z: 0 };
     this.pendingWeaveSite = site;
     return true;
@@ -572,7 +638,7 @@ export class SpiderBrain {
    * a 3D tangle laid strand by strand, mooring lines to the supports first.
    */
   private startWeaving(site: WebSite, webs: WebSystem): boolean {
-    const web = webs.beginTangleWeb(site.anchors, () => this.rand());
+    const web = webs.beginTangleWeb(site.anchors, () => this.rand(), 16);
     if (!web || !web.plannedStrands) return false;
     this.ownWebId = web.id;
     this.failedWeaveSites = this.failedWeaveSites.filter(
@@ -590,7 +656,7 @@ export class SpiderBrain {
     // Finish by settling on the tangle's heart to wait for prey.
     steps.push({ x: hub.x, y: hub.y, onReach: () => {} });
 
-    this.transitionTo('WEAVE_WEB', 30.0);
+    this.transitionTo('WEAVE_WEB', Math.max(32.0, steps.length * 1.4));
     this.weaveTask = {
       web,
       system: webs,
@@ -602,21 +668,21 @@ export class SpiderBrain {
   }
 
   private pickRandomWanderTarget(screenW: number, screenH: number): void {
-    const pad = 64;
+    const b = this.currentBounds(screenW, screenH);
+    const padX = Math.min(64, Math.max(24, b.w * 0.16));
+    const padY = Math.min(64, Math.max(24, b.h * 0.16));
+    const spanX = Math.max(24, b.w - padX * 2);
+    const spanY = Math.max(24, b.h - padY * 2);
     for (let attempt = 0; attempt < 8; attempt++) {
       this.targetPos = {
-        x: pad + this.rand() * Math.max(100, screenW - pad * 2),
-        y: pad + this.rand() * Math.max(100, screenH - pad * 2),
+        x: b.left + padX + this.rand() * spanX,
+        y: b.bottom + padY + this.rand() * spanY,
         z: 0,
       };
       if (!this.avoidZone || !insideRect(this.targetPos, this.avoidZone)) return;
     }
   }
 
-  /**
-   * Keeps out of the window the user is typing in: a spider inside it walks to the
-   * nearest point outside. Busy states (eating, weaving, molting...) finish first.
-   */
   /**
    * Keeps the spider off the spot the user is typing at (always, while they are active)
    * and, during steady typing, out of the whole window they type in. A spider inside
@@ -634,8 +700,9 @@ export class SpiderBrain {
     if (this.state === 'WANDER' && !insideRect(this.targetPos, zone)) return; // already leaving
     const exit = nearestExit(this.pos, zone, world.screenW, world.screenH);
     if (!exit) return;
+    const clamped = clampPointToBounds(exit.x, exit.y, this.currentBounds(world.screenW, world.screenH), 24);
     this.transitionTo('WANDER', 8.0);
-    this.targetPos = { x: exit.x, y: exit.y, z: 0 };
+    this.targetPos = { x: clamped.x, y: clamped.y, z: 0 };
   }
 
   private static readonly LEAVE_ZONE_STATES: ReadonlySet<SpiderState> = new Set<SpiderState>([
@@ -662,6 +729,12 @@ export class SpiderBrain {
   ): void {
     // Up to 25 fps worth of step: the overlay runs at 30 fps when calm (see framePacing).
     const safeDt = Math.min(0.04, Math.max(0.001, dt));
+    this.lastScreenW = world.screenW;
+    this.lastScreenH = world.screenH;
+    this.playZone = config.playZone ?? null;
+    const boundsNow = this.currentBounds(world.screenW, world.screenH);
+    const startX = this.pos.x;
+    const startY = this.pos.y;
     this.timeSec += safeDt;
     this.fullness = Math.max(0.05, this.fullness - safeDt * DIGESTION_RATE_PER_SEC * traitScale(this.traits.appetite, 0.35));
     if (this.fullness >= FULL_SATIETY_THRESHOLD) {
@@ -753,11 +826,13 @@ export class SpiderBrain {
       if (startledByCursor || startledByImpulse || startledByFlash) {
         if (startledByCursor && this.rand() < 0.55) {
           const awayAngle = Math.atan2(this.pos.y - cursor.y, this.pos.x - cursor.x);
-          this.targetPos = {
-            x: Math.max(40, Math.min(world.screenW - 40, this.pos.x + Math.cos(awayAngle) * 260)),
-            y: Math.max(40, Math.min(world.screenH - 40, this.pos.y + Math.sin(awayAngle) * 260)),
-            z: 0,
-          };
+          const fled = clampPointToBounds(
+            this.pos.x + Math.cos(awayAngle) * 260,
+            this.pos.y + Math.sin(awayAngle) * 260,
+            boundsNow,
+            28,
+          );
+          this.targetPos = { x: fled.x, y: fled.y, z: 0 };
           this.transitionTo('FLEE', 1.3);
         } else {
           if (screenFlash) {
@@ -795,7 +870,8 @@ export class SpiderBrain {
       this.state !== 'FEED' &&
       this.state !== 'HAPPY_DANCE'
     ) {
-      this.targetPos = { x: cursor.x, y: cursor.y, z: 0 };
+      const clampedToy = clampPointToBounds(cursor.x, cursor.y, boundsNow, 24);
+      this.targetPos = { x: clampedToy.x, y: clampedToy.y, z: 0 };
       if (mode === 'pet') {
         if (distToCursor < 42) {
           this.triggerPetStroke(callbacks);
@@ -804,7 +880,7 @@ export class SpiderBrain {
           this.stateTimer = 0.6;
         }
       } else if (distToCursor < this.spec.pounceRange * 0.75 && distToCursor > 36 && mode === 'laser') {
-        this.startPounce(cursor.x, cursor.y, callbacks);
+        this.startPounce(clampedToy.x, clampedToy.y, callbacks);
       } else {
         this.state = 'STALK';
         this.stateTimer = 0.5;
@@ -943,7 +1019,7 @@ export class SpiderBrain {
           // Windows may have moved on the way: re-survey and spin only if the planned spot still holds silk.
           const planned = this.pendingWeaveSite;
           const blocked = this.blockedWebSpots(webs);
-          const site = listWebSites(world.screenW, world.screenH, world.windows).find(
+          const site = listWebSites(world.screenW, world.screenH, world.windows, boundsNow).find(
             (s) =>
               s.kind === planned.kind &&
               Math.hypot(s.hubX - planned.hubX, s.hubY - planned.hubY) < SAME_SITE_RADIUS &&
@@ -1071,10 +1147,10 @@ export class SpiderBrain {
         }
 
         const step = this.weaveTask.steps[this.weaveTask.stepIdx];
-        const weaveSpeed = Math.max(150, this.spec.runSpeed * 0.92) * this.pet.scale;
+        const weaveSpeed = Math.max(185, this.spec.runSpeed * 1.15) * this.pet.scale;
         this.steerToward(step.x, step.y, weaveSpeed, safeDt);
         const rem = Math.hypot(step.x - this.pos.x, step.y - this.pos.y);
-        if (rem < 16) {
+        if (rem < 26) {
           step.onReach();
           callbacks.onSilkPluck?.(step.x, step.y, 0.45);
           this.weaveTask.lastAnchor = { x: step.x, y: step.y, z: 2 };
@@ -1274,8 +1350,14 @@ export class SpiderBrain {
         const perchDist = cursorFleeRadius(this.pet.trust ?? 28, this.traits.boldness) + 32;
         const offsetX = (this.pos.x < cursor.x ? -1 : 1) * perchDist * 0.86;
         const offsetY = (this.pos.y < cursor.y ? -1 : 1) * perchDist * 0.51;
-        const goalX = mode === 'pet' ? cursor.x : Math.max(48, Math.min(world.screenW - 48, cursor.x + offsetX));
-        const goalY = mode === 'pet' ? cursor.y : Math.max(48, Math.min(world.screenH - 48, cursor.y + offsetY));
+        const goal = clampPointToBounds(
+          mode === 'pet' ? cursor.x : cursor.x + offsetX,
+          mode === 'pet' ? cursor.y : cursor.y + offsetY,
+          boundsNow,
+          28,
+        );
+        const goalX = goal.x;
+        const goalY = goal.y;
         const rem = Math.hypot(goalX - this.pos.x, goalY - this.pos.y);
         if (rem > 24) {
           const pace = this.answeringCall ? this.spec.runSpeed * 0.8 : this.spec.walkSpeed * 0.95;
@@ -1371,8 +1453,8 @@ export class SpiderBrain {
         this.heading = orbitA + Math.PI * 0.5;
         if (this.stateTimer <= 0.6 && !this.homeCommitEmitted) {
           this.homeCommitEmitted = true;
-          const xNorm = Math.max(0.05, Math.min(0.95, this.pos.x / Math.max(100, world.screenW)));
-          const yNorm = Math.max(0.05, Math.min(0.95, this.pos.y / Math.max(100, world.screenH)));
+          const xNorm = Math.max(0.04, Math.min(0.96, this.pos.x / Math.max(100, world.screenW)));
+          const yNorm = Math.max(0.04, Math.min(0.96, this.pos.y / Math.max(100, world.screenH)));
           this.pet.homeXNorm = xNorm;
           this.pet.homeYNorm = yNorm;
           this.home = { x: this.pos.x, y: this.pos.y };
@@ -1405,8 +1487,14 @@ export class SpiderBrain {
       }
 
       case 'GIFT_USER': {
-        const goalX = Math.max(48, Math.min(world.screenW - 48, cursor.x + (this.pos.x < cursor.x ? -82 : 82)));
-        const goalY = Math.max(48, Math.min(world.screenH - 48, cursor.y - 24));
+        const giftGoal = clampPointToBounds(
+          cursor.x + (this.pos.x < cursor.x ? -82 : 82),
+          cursor.y - 24,
+          boundsNow,
+          28,
+        );
+        const goalX = giftGoal.x;
+        const goalY = giftGoal.y;
         const gap = Math.hypot(goalX - this.pos.x, goalY - this.pos.y);
         if (!this.giftDelivered && gap > 24) {
           this.steerToward(goalX, goalY, this.spec.walkSpeed * 1.05 * this.pet.scale, safeDt);
@@ -1449,9 +1537,7 @@ export class SpiderBrain {
       }
     }
 
-    const margin = 24;
-    this.pos.x = Math.max(margin, Math.min(world.screenW - margin, this.pos.x));
-    this.pos.y = Math.max(margin, Math.min(world.screenH - margin, this.pos.y));
+    this.keepInsidePlayZone(boundsNow, startX, startY);
 
     const surfaceZ = this.pos.z;
     const steps = this.rig.scheduler.update(
@@ -1524,7 +1610,8 @@ export class SpiderBrain {
       const drift = Math.hypot(cursor.x - this.fleePlannedFrom.x, cursor.y - this.fleePlannedFrom.y);
       if (drift < 60 && this.stateTimer > 0.5) return false;
     }
-    const goal = computeFleeTarget(this.pos, cursor, world.screenW, world.screenH, 220 + this.rand() * 80);
+    const rawGoal = computeFleeTarget(this.pos, cursor, world.screenW, world.screenH, 220 + this.rand() * 80);
+    const goal = clampPointToBounds(rawGoal.x, rawGoal.y, this.currentBounds(world.screenW, world.screenH), 28);
     this.targetPos = { x: goal.x, y: goal.y, z: 0 };
     this.transitionTo('FLEE', 1.3);
     this.fleePlannedFrom = { x: cursor.x, y: cursor.y };
@@ -1657,18 +1744,33 @@ export class SpiderBrain {
     config: AppConfig,
     eggs: EggSacRecord[] = [],
   ): void {
+    const bounds = this.currentBounds(world.screenW, world.screenH);
     const ownWeb = this.hasIntactOwnWeb(webs) ? webs.webs.find((w) => w.id === this.ownWebId) : undefined;
     const hub = ownWeb ? ownWeb.nodes[ownWeb.hubIndex] : undefined;
-    const homePos =
+    const rawHomePos =
       typeof this.pet.homeXNorm === 'number' && typeof this.pet.homeYNorm === 'number'
         ? { x: this.pet.homeXNorm * world.screenW, y: this.pet.homeYNorm * world.screenH }
         : null;
-    const ledge = config.windowClimbing ? world.findNearestLedge(this.pos.x, this.pos.y, 380) : null;
-    const peek = config.windowPeeking ? world.findPeekSpot(this.pos.x, this.pos.y, 400) : null;
+    const homePos = rawHomePos && (!bounds.custom || pointInBounds(rawHomePos.x, rawHomePos.y, bounds, 6)) ? rawHomePos : null;
+    const rawLedge = config.windowClimbing ? world.findNearestLedge(this.pos.x, this.pos.y, 380) : null;
+    const ledge =
+      rawLedge && (!bounds.custom || pointInBounds((rawLedge.x1 + rawLedge.x2) * 0.5, (rawLedge.y1 + rawLedge.y2) * 0.5, bounds, 16))
+        ? rawLedge
+        : null;
+    const rawPeek = config.windowPeeking ? world.findPeekSpot(this.pos.x, this.pos.y, 400) : null;
+    const peek = rawPeek && (!bounds.custom || pointInBounds(rawPeek.edgeX, rawPeek.edgeY, bounds, 16)) ? rawPeek : null;
     const egg = eggs.find((e) => e.motherPetId === this.pet.id);
     const webCap = Math.max(1, Math.round(config.webDensity * 4));
+    const canWeave =
+      this.buildsCaptureWebs &&
+      (this.pet.stage ?? 'adult') !== 'spiderling' &&
+      config.webWeaving &&
+      !ownWeb &&
+      webs.webs.length < webCap;
     const needsHome =
       homePos === null && (this.buildsCaptureWebs ? !ownWeb && !config.webWeaving : true);
+    // Keep cobweb spiders weaving their capture corner before resting at any old home coordinate.
+    const effectiveHomePos = this.buildsCaptureWebs && config.webWeaving && !ownWeb ? null : homePos;
 
     const scored = scoreActivities({
       stage: this.pet.stage ?? 'adult',
@@ -1685,16 +1787,13 @@ export class SpiderBrain {
       hasEggToGuard: !!egg,
       ledgeNearby: !!ledge,
       peekSpotNearby: !!peek,
-      canWeave:
-        this.buildsCaptureWebs &&
-        (this.pet.stage ?? 'adult') !== 'spiderling' &&
-        config.webWeaving &&
-        !ownWeb &&
-        webs.webs.length < webCap,
+      canWeave,
       distToOwnHub: hub ? Math.hypot(hub.x - this.pos.x, hub.y - this.pos.y) : null,
       peckish: 1 - this.fullness,
       sated: this.sated,
-      distToHome: homePos ? Math.hypot(homePos.x - this.pos.x, homePos.y - this.pos.y) : null,
+      distToHome: effectiveHomePos
+        ? Math.hypot(effectiveHomePos.x - this.pos.x, effectiveHomePos.y - this.pos.y)
+        : null,
       needsHome,
       canGift: this.giftCooldownSec <= 0,
       distToMother:
@@ -1737,7 +1836,7 @@ export class SpiderBrain {
         if (this.triggerWeaveWeb(world, webs)) return;
         break;
       case 'build_home':
-        if (this.triggerBuildHome(world)) return;
+        if (this.triggerBuildHome(world, webs)) return;
         break;
       case 'go_home':
         if (homePos) {
@@ -1793,9 +1892,10 @@ export class SpiderBrain {
         this.transitionTo('IDLE_BREATHE', (1.5 + this.rand() * 2.0) * traitScale(laziness, 0.5) * (1 + this.userFocus));
         return;
       case 'retreat_to_edge': {
-        let edge = nearestScreenEdgePoint(this.pos, world.screenW, world.screenH, 40);
+        let edge = nearestBoundsEdgePoint(this.pos, bounds, 32);
         if (this.avoidZone && insideRect(edge, this.avoidZone)) {
-          edge = nearestExit(this.pos, this.avoidZone, world.screenW, world.screenH) ?? edge;
+          const ex = nearestExit(this.pos, this.avoidZone, world.screenW, world.screenH);
+          if (ex) edge = clampPointToBounds(ex.x, ex.y, bounds, 24);
         }
         if (Math.hypot(edge.x - this.pos.x, edge.y - this.pos.y) > 30) {
           this.targetPos = { x: edge.x, y: edge.y, z: 0 };

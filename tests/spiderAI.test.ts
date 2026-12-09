@@ -3,6 +3,7 @@ import { typingSpot } from '../src/engine/typingSpot';
 import { describe, expect, it, vi } from 'vitest';
 import { getSpeciesSpec } from '../src/shared/species';
 import type { AppConfig, PetProfile } from '../src/shared/types';
+import { HomeRetreatSystem } from '../src/engine/homeRetreat3d';
 import { SpiderRig } from '../src/engine/spiderModel';
 import { WebSystem } from '../src/engine/webPhysics';
 import { WindowWorld } from '../src/engine/windowWorld';
@@ -726,6 +727,136 @@ describe('Biological Spider AI State Machine', () => {
       brain.update(0.025, world, webs, { x: 100, y: 100, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
     }
     expect(Math.hypot(900 - brain.pos.x, 500 - brain.pos.y)).toBeLessThan(startDist - 40);
+    rig.dispose();
+  });
+
+  it('walks across a wide monitor (>14s) to weave a large corner cobweb, and build_home delegates to weaving for black widows', () => {
+    const world = new WindowWorld();
+    world.sync([], 1920, 1080);
+    const webs = new WebSystem(5);
+    const spec = getSpeciesSpec('black_widow');
+    const rig = new SpiderRig(spec, { x: 1850, y: 120, z: 0 }, 0);
+    const brain = new SpiderBrain({ ...defaultPet(), id: 'widow-1', species: 'black_widow', stage: 'adult' }, spec, rig, { x: 1850, y: 120, z: 0 }, 9);
+
+    // Occupy the 3 closer corners so she must walk >1800 px to top-left without timing out
+    for (const [bx, by] of [[1820, 980], [1820, 100], [100, 100]]) {
+      webs.spawnCornerOrSpanWeb([
+        { x: bx - 40, y: by },
+        { x: bx + 40, y: by },
+        { x: bx, y: by - 40 },
+      ]);
+    }
+    expect(brain.triggerBuildHome(world, webs)).toBe(true);
+    for (let i = 0; i < 2000 && !brain.hasIntactOwnWeb(webs); i++) {
+      brain.update(0.03, world, webs, { x: 960, y: 540, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive');
+    }
+    expect(brain.hasIntactOwnWeb(webs)).toBe(true);
+
+    // Corner-tucked retreat renders cleanly and hides duplicate widow retreat when she has an active capture web
+    const retreats = new HomeRetreatSystem();
+    const pets = [{ ...defaultPet(), id: 'widow-1', species: 'black_widow' as const, homeXNorm: 0.04, homeYNorm: 0.96 }];
+    retreats.syncFromConfig(pets, 1920, 1080, new Set(['widow-1']));
+    expect(retreats.hasHome('widow-1')).toBe(false);
+    retreats.syncFromConfig(pets, 1920, 1080);
+    expect(retreats.hasHome('widow-1')).toBe(true);
+    retreats.dispose();
+    rig.dispose();
+  });
+
+  it('keeps wandering, fleeing, laser-chasing, and corner cobweb weaving strictly inside user PlayZone', () => {
+    const world = new WindowWorld();
+    world.sync([], 1600, 900);
+    const webs = new WebSystem(4);
+    const playZone = { xNorm: 0.5, yNorm: 0.25, wNorm: 0.4, hNorm: 0.5 };
+    const cfg = { ...defaultConfig(), playZone };
+    const minX = 0.5 * 1600;
+    const maxX = 0.9 * 1600;
+    const minY = 0.25 * 900;
+    const maxY = 0.75 * 900;
+
+    const spec = getSpeciesSpec('black_widow');
+    const rig = new SpiderRig(spec, { x: minX + 100, y: minY + 100, z: 0 }, 0);
+    const brain = new SpiderBrain({ ...defaultPet(), id: 'zoned-widow', species: 'black_widow', stage: 'adult' }, spec, rig, { x: minX + 100, y: minY + 100, z: 0 }, 7);
+
+    // Try chasing a laser placed far outside the boundary: spider stays inside the enclosure!
+    for (let i = 0; i < 400; i++) {
+      brain.update(0.03, world, webs, { x: 80, y: 80, vx: 0, vy: 0 }, 0, null, [], cfg, 'laser');
+      expect(brain.pos.x).toBeGreaterThanOrEqual(minX);
+      expect(brain.pos.x).toBeLessThanOrEqual(maxX);
+      expect(brain.pos.y).toBeGreaterThanOrEqual(minY);
+      expect(brain.pos.y).toBeLessThanOrEqual(maxY);
+    }
+
+    // Passive wandering & fleeing & corner web weaving also stay inside PlayZone
+    brain.transitionTo('WANDER', 1.0);
+    expect(brain.triggerWeaveWeb(world, webs)).toBe(true);
+    for (let i = 0; i < 900; i++) {
+      brain.update(0.03, world, webs, { x: minX + 120, y: minY + 120, vx: 900, vy: 0 }, 0, null, [], cfg, 'passive');
+      expect(brain.pos.x).toBeGreaterThanOrEqual(minX);
+      expect(brain.pos.x).toBeLessThanOrEqual(maxX);
+      expect(brain.pos.y).toBeGreaterThanOrEqual(minY);
+      expect(brain.pos.y).toBeLessThanOrEqual(maxY);
+    }
+    expect(brain.hasIntactOwnWeb(webs)).toBe(true);
+    expect(webs.webs[0].centerX).toBeGreaterThanOrEqual(minX);
+    expect(webs.webs[0].centerX).toBeLessThanOrEqual(maxX);
+    rig.dispose();
+  });
+});
+
+describe('play boundary (chegara)', () => {
+  // Zone: x 500..1100, y 300..700 in the +Y-up world of a 1707x960 screen.
+  const zone = { xNorm: 500 / 1707, yNorm: 300 / 960, wNorm: 600 / 1707, hNorm: 400 / 960 };
+  const inZone = (b: SpiderBrain, pad = 0) =>
+    b.pos.x >= 500 - pad && b.pos.x <= 1100 + pad && b.pos.y >= 300 - pad && b.pos.y <= 700 + pad;
+
+  function setup(x: number, y: number, seed: number) {
+    const spec = getSpeciesSpec('wolf');
+    const rig = new SpiderRig(spec, { x, y, z: 0 }, 0);
+    const brain = new SpiderBrain({ ...defaultPet(), species: 'wolf', trust: 60 }, spec, rig, { x, y, z: 0 }, seed);
+    brain.hourOfDay = () => 14;
+    const world = new WindowWorld();
+    // A window whose top ledge runs far outside the zone on both sides.
+    world.sync([{ id: 1, x: 200, y: 400, w: 1300, h: 400, isForeground: false, zIndex: 0 }], 1707, 960);
+    return { brain, rig, world, webs: new WebSystem(), cfg: { ...defaultConfig(), playZone: zone } };
+  }
+
+  it('never walks in place against the fence (target outside is approached to the edge)', () => {
+    for (const seed of [3, 11, 29]) {
+      const { brain, rig, world, webs, cfg } = setup(800, 500, seed);
+      let pinned = 0;
+      let moving = 0;
+      for (let i = 0; i < 3000; i++) {
+        // The cursor sits far outside the zone, and the spider is called to it now and then.
+        if (i % 400 === 0) brain.answerCall();
+        const before = { x: brain.pos.x, y: brain.pos.y };
+        brain.update(0.03, world, webs, { x: 1600, y: 900, vx: 0, vy: 0 }, 0, null, [], cfg, 'passive');
+        const speed = Math.hypot(brain.vel.x, brain.vel.y);
+        if (speed > 30) {
+          moving++;
+          const moved = Math.hypot(brain.pos.x - before.x, brain.pos.y - before.y);
+          if (moved < speed * 0.03 * 0.25) pinned++;
+        }
+        expect(inZone(brain, 1)).toBe(true);
+      }
+      expect(pinned / Math.max(1, moving)).toBeLessThan(0.05);
+      rig.dispose();
+    }
+  });
+
+  it('a spider outside a newly drawn zone walks in instead of jumping in', () => {
+    const { brain, rig, world, webs, cfg } = setup(200, 150, 5);
+    let maxJump = 0;
+    let insideAt = -1;
+    for (let i = 0; i < 1500; i++) {
+      const before = { x: brain.pos.x, y: brain.pos.y };
+      brain.update(0.03, world, webs, { x: 1600, y: 900, vx: 0, vy: 0 }, 0, null, [], cfg, 'passive');
+      maxJump = Math.max(maxJump, Math.hypot(brain.pos.x - before.x, brain.pos.y - before.y));
+      if (insideAt < 0 && inZone(brain)) insideAt = i;
+    }
+    expect(maxJump).toBeLessThan(30);
+    expect(insideAt).toBeGreaterThanOrEqual(0);
+    expect(inZone(brain)).toBe(true);
     rig.dispose();
   });
 });

@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopWindow {
     pub id: u64,
@@ -12,7 +12,7 @@ pub struct DesktopWindow {
     pub z_index: usize,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenFlashPayload {
     pub strength: f64,
@@ -59,7 +59,7 @@ pub fn caret_from_screen_rect(left: i32, top: i32, right: i32, bottom: i32, boun
     })
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopSnapshot {
     pub cursor_x: f64,
@@ -76,6 +76,21 @@ pub struct DesktopSnapshot {
     /// Text cursor of the focused app (not ours), when it shows one.
     pub caret: Option<CaretRect>,
     pub timestamp_ms: u64,
+}
+
+/// Most frames on an idle desktop repeat the previous snapshot exactly (cursor still,
+/// windows still): sending those over IPC 60 times a second only costs CPU. A snapshot is
+/// sent when anything but its timestamp changed, or as a heartbeat every `KEEPALIVE`.
+pub const SNAPSHOT_KEEPALIVE_MS: u64 = 1000;
+
+pub fn snapshot_worth_sending(prev: Option<&DesktopSnapshot>, next: &DesktopSnapshot) -> bool {
+    match prev {
+        None => true,
+        Some(p) => {
+            next.timestamp_ms.saturating_sub(p.timestamp_ms) >= SNAPSHOT_KEEPALIVE_MS
+                || DesktopSnapshot { timestamp_ms: next.timestamp_ms, ..p.clone() } != *next
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -578,6 +593,33 @@ mod tests {
             logical_w: 2560.0 / 1.5,
             logical_h: 960.0,
         }
+    }
+
+    fn snap(ts: u64, cursor_x: f64) -> DesktopSnapshot {
+        DesktopSnapshot {
+            cursor_x,
+            cursor_y: 100.0,
+            cursor_vx: 0.0,
+            cursor_vy: 0.0,
+            mouse_down: false,
+            input_impulse: 0.0,
+            screen_flash: None,
+            fullscreen_active: false,
+            screen_w: 1707.0,
+            screen_h: 960.0,
+            windows: vec![],
+            caret: None,
+            timestamp_ms: ts,
+        }
+    }
+
+    #[test]
+    fn unchanged_snapshots_are_not_resent_except_as_a_heartbeat() {
+        let first = snap(1000, 50.0);
+        assert!(snapshot_worth_sending(None, &first));
+        assert!(!snapshot_worth_sending(Some(&first), &snap(1016, 50.0)), "nothing changed");
+        assert!(snapshot_worth_sending(Some(&first), &snap(1016, 51.0)), "cursor moved");
+        assert!(snapshot_worth_sending(Some(&first), &snap(1000 + SNAPSHOT_KEEPALIVE_MS, 50.0)), "heartbeat");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { type PlayBounds, pointInBounds, resolvePlayBounds } from './playZone';
 import type { SilkWeb, WebAnchorInput } from './webPhysics';
 import type { WorldWindow } from './windowWorld';
 
@@ -19,17 +20,21 @@ export interface WebSite {
   hubY: number;
 }
 
-const CORNER_REACH = 220;
-const EDGE_INSET = 12;
+const MAX_CORNER_REACH = 320;
+const EDGE_INSET = 8;
 const MIN_GAP = 90;
-const MAX_GAP = 420;
+const MAX_GAP = 480;
 const MIN_OVERLAP = 140;
-const MAX_SPAN = 280;
+const MAX_SPAN = 360;
 /** A site whose hub sits this close to an existing web is already taken. */
 export const OCCUPIED_RADIUS = 170;
 const MIN_WINDOW_W = 200;
 const MIN_WINDOW_H = 150;
 const SCREEN_PAD = 30;
+
+function cornerReachFor(w: number, h: number): number {
+  return Math.max(96, Math.min(MAX_CORNER_REACH, Math.round(Math.min(w, h) * 0.36)));
+}
 
 interface Surface {
   /** 'v' = vertical surface at x = coord spanning y in [from, to]; 'h' = horizontal at y = coord. */
@@ -84,21 +89,22 @@ function anchorsClear(
   });
 }
 
-function screenCornerSites(screenW: number, screenH: number): WebSite[] {
+function screenCornerSites(b: PlayBounds): WebSite[] {
+  const reach = cornerReachFor(b.w, b.h);
   const corners: Array<[number, number, number, number]> = [
-    [0, screenH, 1, -1],
-    [screenW, screenH, -1, -1],
-    [0, 0, 1, 1],
-    [screenW, 0, -1, 1],
+    [b.left, b.top, 1, -1],
+    [b.right, b.top, -1, -1],
+    [b.left, b.bottom, 1, 1],
+    [b.right, b.bottom, -1, 1],
   ];
   return corners.map(([cx, cy, sx, sy]) => {
-    // Every anchor sits on one of the two edges; the closing frame thread bridges the corner diagonally.
+    // Every anchor sits on one of the two enclosing edges; the closing frame thread bridges the corner diagonally.
     const anchors: WebAnchorInput[] = [
-      { x: cx + sx * CORNER_REACH, y: cy + sy * EDGE_INSET },
-      { x: cx + sx * CORNER_REACH * 0.5, y: cy + sy * EDGE_INSET },
+      { x: cx + sx * reach, y: cy + sy * EDGE_INSET },
+      { x: cx + sx * reach * 0.54, y: cy + sy * EDGE_INSET },
       { x: cx + sx * EDGE_INSET, y: cy + sy * EDGE_INSET },
-      { x: cx + sx * EDGE_INSET, y: cy + sy * CORNER_REACH * 0.5 },
-      { x: cx + sx * EDGE_INSET, y: cy + sy * CORNER_REACH },
+      { x: cx + sx * EDGE_INSET, y: cy + sy * reach * 0.54 },
+      { x: cx + sx * EDGE_INSET, y: cy + sy * reach },
     ];
     const hub = centroid(anchors);
     return { kind: 'screen_corner' as const, anchors, hubX: hub.x, hubY: hub.y };
@@ -169,11 +175,22 @@ function gapSpanSites(screenW: number, screenH: number, windows: readonly WorldW
   return sites;
 }
 
-/** Every place on the current desktop where a web could physically hang. */
-export function listWebSites(screenW: number, screenH: number, windows: readonly WorldWindow[]): WebSite[] {
-  // A corner hidden under a (e.g. maximised) window has no visible support.
-  const corners = screenCornerSites(screenW, screenH).filter((s) => anchorsClear(s.anchors, screenW, screenH, windows));
-  return [...corners, ...gapSpanSites(screenW, screenH, windows)];
+/** Every place inside `bounds` (default full desktop) where a web could physically hang. */
+export function listWebSites(
+  screenW: number,
+  screenH: number,
+  windows: readonly WorldWindow[],
+  bounds?: PlayBounds,
+): WebSite[] {
+  const b = bounds ?? resolvePlayBounds(null, screenW, screenH);
+  // On full desktop, drop corners hidden under windows; inside a user-drawn playpen, its 4 corners act as walls.
+  const corners = b.custom
+    ? screenCornerSites(b)
+    : screenCornerSites(b).filter((s) => anchorsClear(s.anchors, screenW, screenH, windows));
+  const spans = gapSpanSites(screenW, screenH, windows).filter(
+    (s) => !b.custom || s.anchors.every((a) => pointInBounds(a.x, a.y, b)),
+  );
+  return [...corners, ...spans];
 }
 
 /** Hub distance under which a re-surveyed site is considered the same spot as the planned one. */
@@ -190,10 +207,11 @@ export function findWebSite(
   screenH: number,
   windows: readonly WorldWindow[],
   existingWebs: readonly Pick<SilkWeb, 'centerX' | 'centerY'>[],
+  bounds?: PlayBounds,
 ): WebSite | null {
   let best: WebSite | null = null;
   let bestScore = Infinity;
-  for (const site of listWebSites(screenW, screenH, windows)) {
+  for (const site of listWebSites(screenW, screenH, windows, bounds)) {
     const taken = existingWebs.some(
       (w) => Math.hypot(w.centerX - site.hubX, w.centerY - site.hubY) < OCCUPIED_RADIUS,
     );

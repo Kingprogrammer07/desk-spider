@@ -10,12 +10,21 @@ import type {
   InsectKind,
   InteractiveMode,
   PetProfile,
+  PlayZone,
   StoredAssistantState,
 } from '../shared/types';
 import { MicroAudioEngine } from '../engine/audioEngine';
 import { InsectSwarm } from '../engine/insects';
 import { EggSacSystem } from '../engine/eggSac3d';
 import { HomeRetreatSystem } from '../engine/homeRetreat3d';
+import {
+  MIN_ZONE_H_PX,
+  MIN_ZONE_W_PX,
+  type PlayBounds,
+  clampPointToBounds,
+  pointInBounds,
+  resolvePlayBounds,
+} from '../engine/playZone';
 import { GlbSpiderRig, loadCachedGlb } from '../engine/glbSpiderRig';
 import { SpiderBrain } from '../engine/spiderAI';
 import { createExuviaGhost, type ExuviaGhost } from '../engine/spiderModel';
@@ -47,6 +56,16 @@ import { WindowWorld } from '../engine/windowWorld';
 import type { CareActionKind } from '../shared/types';
 
 const rootEl = document.getElementById('overlay-root')!;
+const zoneFenceEl = document.createElement('div');
+zoneFenceEl.className = 'zone-fence';
+document.body.appendChild(zoneFenceEl);
+const zoneDragEl = document.createElement('div');
+zoneDragEl.className = 'zone-drag';
+const zoneDragDimEl = document.createElement('span');
+zoneDragDimEl.className = 'zone-drag__dim';
+zoneDragEl.appendChild(zoneDragDimEl);
+document.body.appendChild(zoneDragEl);
+let zoneDragStart: { x: number; y: number } | null = null;
 const hudEl = document.createElement('div');
 hudEl.className = 'toy-hud';
 document.body.appendChild(hudEl);
@@ -346,6 +365,44 @@ scene.add(eggSacs.group);
 const homeRetreats = new HomeRetreatSystem();
 scene.add(homeRetreats.group);
 
+let lastHomeWebState = '';
+function currentWebHomeState(): string {
+  if (webs.webs.length === 0) return '';
+  let mask = 0;
+  for (let i = 0; i < webs.webs.length; i++) {
+    if (webs.webs[i].strands.length >= 6) mask |= 1 << i;
+  }
+  return `${webs.webs.length}:${mask}`;
+}
+function syncHomeRetreats(): void {
+  const activeOwners = new Set<string>();
+  const pb = activePlayBounds();
+  for (const [id, entry] of brains.entries()) {
+    if (entry.brain.hasIntactOwnWeb(webs)) {
+      activeOwners.add(id);
+    }
+  }
+  homeRetreats.syncFromConfig(config.pets, screenW, screenH, activeOwners, pb);
+  lastHomeWebState = currentWebHomeState();
+}
+
+function activePlayBounds(): PlayBounds {
+  return resolvePlayBounds(config.playZone, screenW, screenH);
+}
+
+function syncZoneFence(): void {
+  const pb = activePlayBounds();
+  if (!pb.custom) {
+    zoneFenceEl.classList.remove('visible');
+    return;
+  }
+  zoneFenceEl.style.left = `${pb.left}px`;
+  zoneFenceEl.style.top = `${screenH - pb.top}px`;
+  zoneFenceEl.style.width = `${pb.w}px`;
+  zoneFenceEl.style.height = `${pb.h}px`;
+  zoneFenceEl.classList.add('visible');
+}
+
 const audio = new MicroAudioEngine();
 
 let lastLightingHour = -1;
@@ -443,7 +500,8 @@ function updateViewport(w: number, h: number): void {
   keyLight.shadow.camera.top = screenH * 0.65;
   keyLight.shadow.camera.bottom = -screenH * 0.65;
   keyLight.shadow.camera.updateProjectionMatrix();
-  homeRetreats.syncFromConfig(config.pets, screenW, screenH);
+  syncZoneFence();
+  syncHomeRetreats();
 }
 
 function petSignature(p: PetProfile): string {
@@ -463,13 +521,13 @@ function syncPets(pets: PetProfile[]): void {
       continue;
     }
 
-    const prevPos = existing
-      ? { ...existing.brain.pos }
-      : {
-          x: screenW * (0.28 + ((idx * 0.23) % 0.5)),
-          y: screenH * (0.35 + ((idx * 0.19) % 0.4)),
-          z: 0,
-        };
+    const pb = activePlayBounds();
+    const fallbackPos = {
+      x: pb.left + pb.w * (0.28 + ((idx * 0.23) % 0.5)),
+      y: pb.bottom + pb.h * (0.35 + ((idx * 0.19) % 0.4)),
+      z: 0,
+    };
+    const prevPos = existing ? { ...existing.brain.pos } : fallbackPos;
 
     if (existing) {
       scene.remove(existing.brain.rig.root);
@@ -479,6 +537,7 @@ function syncPets(pets: PetProfile[]): void {
     const spec = getSpeciesSpec(p.species);
     const rig = new GlbSpiderRig(spec, prevPos, idx * 1.1, p.tintHex);
     const brain = new SpiderBrain(p, spec, rig, prevPos, 100 + idx * 97);
+    brain.setPlayZone(config.playZone);
     scene.add(rig.root);
     brains.set(p.id, { brain, signature: sig });
   }
@@ -495,6 +554,7 @@ function syncPets(pets: PetProfile[]): void {
 
 function applyConfig(next: AppConfig): void {
   const langChanged = next.language !== config.language;
+  const zoneChanged = JSON.stringify(next.playZone ?? null) !== JSON.stringify(config.playZone ?? null);
   for (const pet of next.pets) {
     const before = config.pets.find((p) => p.id === pet.id);
     if (!before) continue;
@@ -509,8 +569,18 @@ function applyConfig(next: AppConfig): void {
   audio.setQuietHours(next.quietHours ?? true);
   assistant.setDurations(next.focusMinutes ?? 25, next.breakMinutes ?? 5);
   syncPets(next.pets);
+  const pb = activePlayBounds();
+  for (const entry of brains.values()) entry.brain.setPlayZone(next.playZone);
+  if (zoneChanged && pb.custom) {
+    for (let i = webs.webs.length - 1; i >= 0; i--) {
+      const w = webs.webs[i];
+      if (!pointInBounds(w.centerX, w.centerY, pb)) webs.removeWeb(w.id);
+    }
+    webs.syncGeometry();
+  }
+  syncZoneFence();
   eggSacs.syncFromConfig(next.eggs ?? [], screenW, screenH);
-  homeRetreats.syncFromConfig(next.pets, screenW, screenH);
+  syncHomeRetreats();
 }
 
 function updatePetTooltip(cursorWorld: { x: number; y: number }): void {
@@ -544,6 +614,13 @@ function updatePetTooltip(cursorWorld: { x: number; y: number }): void {
 function updateHud(): void {
   const coreMat = laserCore.material as THREE.MeshBasicMaterial;
   const haloMat = laserHalo.material as THREE.MeshBasicMaterial;
+  if (interactiveMode !== 'zone') {
+    zoneDragStart = null;
+    zoneDragEl.classList.remove('visible');
+    rootEl.classList.remove('zone-picking');
+  }
+  // While drawing, the current boundary stands out so the user sees what they replace.
+  zoneFenceEl.classList.toggle('editing', interactiveMode === 'zone');
   if (interactiveMode === 'laser') {
     hudEl.textContent = t('hud.laser');
     hudEl.classList.add('visible');
@@ -559,6 +636,11 @@ function updateHud(): void {
   } else if (interactiveMode === 'bait') {
     hudEl.textContent = t('hud.bait');
     hudEl.classList.add('visible');
+    laserGroup.visible = false;
+  } else if (interactiveMode === 'zone') {
+    hudEl.textContent = t('hud.zone');
+    hudEl.classList.add('visible');
+    rootEl.classList.add('zone-picking');
     laserGroup.visible = false;
   } else {
     hudEl.classList.remove('visible');
@@ -587,9 +669,18 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('mousedown', (e) => {
-  if (interactiveMode === 'bait' && e.button === 0) {
-    const wx = e.clientX;
-    const wy = screenH - e.clientY;
+  if (interactiveMode === 'zone' && e.button === 0) {
+    zoneDragStart = { x: e.clientX, y: e.clientY };
+    zoneDragEl.style.left = `${e.clientX}px`;
+    zoneDragEl.style.top = `${e.clientY}px`;
+    zoneDragEl.style.width = '0px';
+    zoneDragEl.style.height = '0px';
+    zoneDragDimEl.textContent = '';
+    zoneDragEl.classList.add('visible');
+  } else if (interactiveMode === 'bait' && e.button === 0) {
+    const pt = clampPointToBounds(e.clientX, screenH - e.clientY, activePlayBounds(), 16);
+    const wx = pt.x;
+    const wy = pt.y;
     const kinds: InsectKind[] = ['fruit_fly', 'mosquito', 'moth', 'firefly'];
     const kind = kinds[Math.floor(Math.random() * kinds.length)];
     insects.spawnBug(kind, wx, wy, 12, true);
@@ -642,6 +733,52 @@ window.addEventListener('mousemove', (e) => {
     latestSnap.cursorX = e.clientX;
     latestSnap.cursorY = e.clientY;
   }
+  if (interactiveMode === 'zone' && zoneDragStart) {
+    const x1 = Math.max(0, Math.min(screenW, Math.min(zoneDragStart.x, e.clientX)));
+    const x2 = Math.max(0, Math.min(screenW, Math.max(zoneDragStart.x, e.clientX)));
+    const y1 = Math.max(0, Math.min(screenH, Math.min(zoneDragStart.y, e.clientY)));
+    const y2 = Math.max(0, Math.min(screenH, Math.max(zoneDragStart.y, e.clientY)));
+    const w = Math.round(x2 - x1);
+    const h = Math.round(y2 - y1);
+    zoneDragEl.style.left = `${x1}px`;
+    zoneDragEl.style.top = `${y1}px`;
+    zoneDragEl.style.width = `${w}px`;
+    zoneDragEl.style.height = `${h}px`;
+    zoneDragDimEl.textContent = `${w} × ${h}`;
+  }
+});
+
+window.addEventListener('mouseup', (e) => {
+  if (interactiveMode !== 'zone' || e.button !== 0 || !zoneDragStart) return;
+  const start = zoneDragStart;
+  zoneDragStart = null;
+  zoneDragEl.classList.remove('visible');
+  const x1 = Math.max(0, Math.min(screenW, Math.min(start.x, e.clientX)));
+  const x2 = Math.max(0, Math.min(screenW, Math.max(start.x, e.clientX)));
+  const topCss = Math.max(0, Math.min(screenH, Math.min(start.y, e.clientY)));
+  const botCss = Math.max(0, Math.min(screenH, Math.max(start.y, e.clientY)));
+  const wPx = x2 - x1;
+  const hPx = botCss - topCss;
+  if (wPx < MIN_ZONE_W_PX || hPx < MIN_ZONE_H_PX) {
+    hudEl.textContent = t('hud.zoneTooSmall');
+    return;
+  }
+  const zone: PlayZone = {
+    xNorm: x1 / Math.max(1, screenW),
+    yNorm: (screenH - botCss) / Math.max(1, screenH),
+    wNorm: wPx / Math.max(1, screenW),
+    hNorm: hPx / Math.max(1, screenH),
+  };
+  void invoke<AppConfig>('set_play_zone', { zone })
+    .then((updated) => {
+      applyConfig(updated);
+      void invoke('set_interactive_mode', { mode: 'passive' });
+    })
+    .catch((err: unknown) => {
+      // Stay in drawing mode so the user sees why nothing changed and can try again.
+      logWarn('play_zone_save_failed', { error: String(err) });
+      hudEl.textContent = t('hud.zoneSaveFailed');
+    });
 });
 
 window.addEventListener('resize', () => {
@@ -701,16 +838,17 @@ async function init(): Promise<void> {
       const chosen = allowed.includes(payload as InsectKind)
         ? (payload as InsectKind)
         : null;
+      const boundsNow = activePlayBounds();
       if (chosen) {
         insects.spawnBug(
           chosen,
-          screenW * (0.2 + Math.random() * 0.6),
-          screenH * (0.25 + Math.random() * 0.5),
+          boundsNow.left + boundsNow.w * (0.2 + Math.random() * 0.6),
+          boundsNow.bottom + boundsNow.h * (0.25 + Math.random() * 0.5),
           14,
           true,
         );
       } else {
-        const spawned = insects.spawnRandom(screenW, screenH);
+        const spawned = insects.spawnRandom(screenW, screenH, false, boundsNow);
         spawned.userDropped = true;
       }
       audio.playSilkPluck(0.5, 0.4);
@@ -724,7 +862,7 @@ async function init(): Promise<void> {
     } else if (action === 'build_home') {
       const target = payload ? brains.get(payload) : brains.values().next().value;
       if (target) {
-        target.brain.triggerBuildHome(world);
+        target.brain.triggerBuildHome(world, webs);
       }
     } else if (action === 'assistant') {
       const cmd = parseAssistantCommand(payload);
@@ -842,6 +980,9 @@ async function init(): Promise<void> {
       }
       webs.step(dt, world.windows);
       webs.syncGeometry();
+      if (currentWebHomeState() !== lastHomeWebState) {
+        syncHomeRetreats();
+      }
 
       let hungryCount = 0;
       let minFullness = 1.0;
@@ -866,6 +1007,7 @@ async function init(): Promise<void> {
           minFullness,
           nightTime: nowHour >= 20 || nowHour < 6,
         },
+        activePlayBounds(),
       );
 
       const activePeekIds = new Set<number>();

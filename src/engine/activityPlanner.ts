@@ -115,7 +115,7 @@ export function scoreActivities(c: PlannerContext): ScoredActivity[] {
     climb_window: c.ledgeNearby && !focused ? 0.28 * traitScale(t.curiosity, 0.5) : 0,
     peek_behind: c.peekSpotNearby ? 0.22 * traitScale(t.curiosity, 0.3) * traitScale(t.boldness, -0.4) : 0,
     weave_web: c.canWeave
-      ? Math.min(0.5, 0.45 * c.webAffinity * (0.3 + c.peckish) * (isWeavingHour(c.hour) ? 1.5 : 0.6))
+      ? Math.min(0.95, 0.72 * c.webAffinity * (0.35 + c.peckish) * (isWeavingHour(c.hour) ? 1.45 : 0.75))
       : 0,
     go_to_web: c.distToOwnHub !== null && c.distToOwnHub > 30 ? 0.3 * c.webAffinity + 0.1 + (focused ? 0.4 : 0) : 0,
     wait_at_hub: c.distToOwnHub !== null && c.distToOwnHub <= 30 ? 0.6 * c.webAffinity + 0.3 : 0,

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { InsectKind } from '../shared/types';
 import { loadCachedGlb } from './glbSpiderRig';
+import { type PlayBounds, resolvePlayBounds } from './playZone';
 import type { PreyTarget } from './spiderAI';
 import type { WebSystem } from './webPhysics';
 
@@ -427,7 +428,8 @@ export class InsectSwarm {
     return entity;
   }
 
-  spawnRandom(screenW: number, screenH: number, nightTime = false): InsectEntity {
+  spawnRandom(screenW: number, screenH: number, nightTime = false, bounds?: PlayBounds): InsectEntity {
+    const boundsRect = bounds ?? resolvePlayBounds(null, screenW, screenH);
     const r = this.rand();
     const kind: InsectKind = nightTime
       ? r < 0.25
@@ -444,9 +446,9 @@ export class InsectSwarm {
           : r < 0.84
             ? 'moth'
             : 'firefly';
-    const pad = 80;
-    const x = pad + this.rand() * Math.max(100, screenW - pad * 2);
-    const y = pad + this.rand() * Math.max(100, screenH - pad * 2);
+    const pad = Math.min(80, Math.min(boundsRect.w, boundsRect.h) * 0.22);
+    const x = boundsRect.left + pad + this.rand() * Math.max(40, boundsRect.w - pad * 2);
+    const y = boundsRect.bottom + pad + this.rand() * Math.max(40, boundsRect.h - pad * 2);
     return this.spawnBug(kind, x, y, 8 + this.rand() * 10);
   }
 
@@ -460,7 +462,9 @@ export class InsectSwarm {
     onWebTrap?: (x: number, y: number) => void,
     onBuzz?: (x: number, trapped: boolean) => void,
     demand: SwarmDemand = { hungryCount: 1, minFullness: 0.5, nightTime: false },
+    bounds?: PlayBounds,
   ): void {
+    const boundsRect = bounds ?? resolvePlayBounds(null, screenW, screenH);
     const safeDt = Math.min(0.033, Math.max(0.001, dt));
 
     // When all spiders are full (>= 0.78), autonomous bug spawning stops completely to save CPU/GPU.
@@ -478,7 +482,7 @@ export class InsectSwarm {
     if (enabled && liveBugs < liveCap && this.bugs.length < MAX_TOTAL_BUGS) {
       this.spawnCooldown -= safeDt * Math.max(0.2, spawnRate);
       if (this.spawnCooldown <= 0) {
-        this.spawnRandom(screenW, screenH, !!demand.nightTime);
+        this.spawnRandom(screenW, screenH, !!demand.nightTime, boundsRect);
         this.spawnCooldown = (4.2 + this.rand() * 4.2) * cooldownScale;
       }
     }
@@ -532,10 +536,10 @@ export class InsectSwarm {
             }
           }
           if (b.exiting) {
-            const dxLeft = b.x;
-            const dxRight = screenW - b.x;
-            const dyBottom = b.y;
-            const dyTop = screenH - b.y;
+            const dxLeft = b.x - boundsRect.left;
+            const dxRight = boundsRect.right - b.x;
+            const dyBottom = b.y - boundsRect.bottom;
+            const dyTop = boundsRect.top - b.y;
             const minEdge = Math.min(dxLeft, dxRight, dyBottom, dyTop);
             b.heading =
               minEdge === dxLeft
@@ -550,7 +554,12 @@ export class InsectSwarm {
             b.x += b.vx * safeDt;
             b.y += b.vy * safeDt;
             b.z = 14;
-            if (b.x < 12 || b.x > screenW - 12 || b.y < 12 || b.y > screenH - 12) {
+            if (
+              b.x < boundsRect.left + 12 ||
+              b.x > boundsRect.right - 12 ||
+              b.y < boundsRect.bottom + 12 ||
+              b.y > boundsRect.top - 12
+            ) {
               b.consumed = true;
             }
           } else {
@@ -560,16 +569,16 @@ export class InsectSwarm {
             const turn = (Math.sin(b.phase * 0.12) + (this.rand() - 0.5) * 1.8) * 3.1;
             b.heading += turn * safeDt;
 
-            const margin = 70;
-            if (b.x < margin) b.heading = Math.atan2(b.vy, Math.abs(b.vx) + 40);
-            if (b.x > screenW - margin) b.heading = Math.atan2(b.vy, -Math.abs(b.vx) - 40);
-            if (b.y < margin) b.heading = Math.atan2(Math.abs(b.vy) + 40, b.vx);
-            if (b.y > screenH - margin) b.heading = Math.atan2(-Math.abs(b.vy) - 40, b.vx);
+            const margin = Math.min(70, Math.min(boundsRect.w, boundsRect.h) * 0.22);
+            if (b.x < boundsRect.left + margin) b.heading = Math.atan2(b.vy, Math.abs(b.vx) + 40);
+            if (b.x > boundsRect.right - margin) b.heading = Math.atan2(b.vy, -Math.abs(b.vx) - 40);
+            if (b.y < boundsRect.bottom + margin) b.heading = Math.atan2(Math.abs(b.vy) + 40, b.vx);
+            if (b.y > boundsRect.top - margin) b.heading = Math.atan2(-Math.abs(b.vy) - 40, b.vx);
 
             b.vx = Math.cos(b.heading) * spec.speed;
             b.vy = Math.sin(b.heading) * spec.speed;
-            b.x = Math.max(16, Math.min(screenW - 16, b.x + b.vx * safeDt));
-            b.y = Math.max(16, Math.min(screenH - 16, b.y + b.vy * safeDt));
+            b.x = Math.max(boundsRect.left + 16, Math.min(boundsRect.right - 16, b.x + b.vx * safeDt));
+            b.y = Math.max(boundsRect.bottom + 16, Math.min(boundsRect.top - 16, b.y + b.vy * safeDt));
             b.z = 9 + Math.sin(b.phase * 0.16) * 5;
 
             if (this.rand() < 0.015) {

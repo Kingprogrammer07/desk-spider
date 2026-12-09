@@ -171,4 +171,57 @@ describe('Verlet Silk Web Physics', () => {
     for (const n of web.nodes) expect(Number.isFinite(n.x) && Number.isFinite(n.y)).toBe(true);
     expect(sys.findCatchingWeb(web.centerX, web.centerY)).toBe(web);
   });
+
+  it('weaves a full 320px 16-node corner cobweb with corner border cables and outer mouth spread', () => {
+    const sys = new WebSystem(3);
+    let seed = 19;
+    const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 0xffffffff);
+    const anchors = [
+      { x: 320, y: 952 },
+      { x: 180, y: 952 },
+      { x: 8, y: 952 },
+      { x: 8, y: 812 },
+      { x: 8, y: 640 },
+    ];
+    const web = sys.beginTangleWeb(anchors, rand, 16)!;
+    const plan = web.plannedStrands!;
+    expect(plan.length).toBeGreaterThanOrEqual(35);
+    expect(web.nodes.filter((n) => n.held)).toHaveLength(16);
+
+    plan.forEach((_, i) => sys.layPlannedStrand(web, i));
+    expect(web.nodes.some((n) => n.held)).toBe(false);
+    expect(Math.max(...web.nodes.filter((n) => !n.pinned).map((n) => n.x))).toBeGreaterThan(150);
+    expect(sys.findCatchingWeb(web.centerX, web.centerY)).toBe(web);
+  });
+
+  it('lets a settled web sleep and wakes it when touched or when its window moves', () => {
+    const sys = new WebSystem(4);
+    const web = sys.spawnCornerOrSpanWeb(
+      [
+        { x: 0, y: 900, windowId: 7, winOffsetX: 0, winOffsetY: 500 },
+        { x: 200, y: 900, windowId: 7, winOffsetX: 200, winOffsetY: 500 },
+        { x: 0, y: 700, windowId: 7, winOffsetX: 0, winOffsetY: 300 },
+      ],
+      4,
+    )!;
+    const win = { id: 7, left: 0, right: 600, top: 900, bottom: 400, w: 600, h: 500, isForeground: true, zIndex: 0 };
+    let sleptAt = -1;
+    for (let i = 0; i < 1200 && sleptAt < 0; i++) {
+      sys.step(0.016, [win]);
+      if (sys.isAsleep(web)) sleptAt = i;
+    }
+    expect(sleptAt).toBeGreaterThan(0);
+    const before = web.nodes.map((n) => [n.x, n.y]);
+    sys.step(0.016, [win]);
+    expect(web.nodes.map((n) => [n.x, n.y])).toEqual(before);
+
+    sys.pluckAt(web.centerX, web.centerY, 1.0, 120);
+    expect(sys.isAsleep(web)).toBe(false);
+    for (let i = 0; i < 1200 && !sys.isAsleep(web); i++) sys.step(0.016, [win]);
+    expect(sys.isAsleep(web)).toBe(true);
+
+    sys.step(0.016, [{ ...win, left: 40, right: 640 }]);
+    expect(sys.isAsleep(web)).toBe(false);
+    expect(web.nodes.some((n) => n.pinned && n.x >= 40)).toBe(true);
+  });
 });

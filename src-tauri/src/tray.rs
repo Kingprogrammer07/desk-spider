@@ -19,6 +19,8 @@ fn build_menu(app: &AppHandle, lang: Language) -> tauri::Result<Menu<tauri::Wry>
     let toggle_hide_i = item("toggle_overlay", TrayText::ToggleOverlay)?;
     let laser_i = item("toggle_laser", TrayText::Laser)?;
     let pet_i = item("toggle_pet", TrayText::Pet)?;
+    let draw_zone_i = item("draw_zone", TrayText::DrawZone)?;
+    let clear_zone_i = item("clear_zone", TrayText::ClearZone)?;
     let call_i = item("call_pets", TrayText::Call)?;
     let spawn_bug_i = item("spawn_bug", TrayText::SpawnBug)?;
     let weave_i = item("weave_web", TrayText::Weave)?;
@@ -34,6 +36,8 @@ fn build_menu(app: &AppHandle, lang: Language) -> tauri::Result<Menu<tauri::Wry>
             &toggle_hide_i,
             &laser_i,
             &pet_i,
+            &draw_zone_i,
+            &clear_zone_i,
             &call_i,
             &spawn_bug_i,
             &weave_i,
@@ -96,6 +100,26 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     InteractiveMode::Pet
                 };
                 set_interactive_mode_internal(app, next);
+            }
+            "draw_zone" => {
+                let state = app.state::<OverlayRuntimeState>();
+                let cur = *state.interactive_mode.lock().unwrap();
+                let next = if cur == InteractiveMode::Zone {
+                    InteractiveMode::Passive
+                } else {
+                    InteractiveMode::Zone
+                };
+                set_interactive_mode_internal(app, next);
+            }
+            "clear_zone" => {
+                let settings = app.state::<SettingsState>();
+                let mut cfg = settings.config.lock().unwrap();
+                cfg.play_zone = None;
+                let updated = cfg.clone();
+                drop(cfg);
+                let _ = save_config(&settings.path, &updated);
+                let _ = app.emit_to("overlay", "config-updated", &updated);
+                let _ = app.emit_to("control", "config-updated", &updated);
             }
             "call_pets" => {
                 let _ = app.emit_to("overlay", "overlay-action", ("call_pets", ""));

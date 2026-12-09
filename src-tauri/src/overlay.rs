@@ -11,6 +11,7 @@ pub enum InteractiveMode {
     Laser,
     Bait,
     Pet,
+    Zone,
 }
 
 pub struct OverlayRuntimeState {

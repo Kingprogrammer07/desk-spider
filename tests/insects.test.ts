@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { InsectSwarm } from '../src/engine/insects';
+import { resolvePlayBounds } from '../src/engine/playZone';
 import { WebSystem } from '../src/engine/webPhysics';
 
 describe('3D Insect Swarm & Web Trapping', () => {
@@ -60,5 +61,21 @@ describe('3D Insect Swarm & Web Trapping', () => {
     // No new autonomous bugs spawned; stray ambient left, user-dropped remains until hunted
     expect(swarm.bugs).toHaveLength(1);
     expect(swarm.bugs[0].userDropped).toBe(true);
+  });
+
+  it('keeps spawned and flying insects strictly inside a custom PlayZone', () => {
+    const webs = new WebSystem();
+    const swarm = new InsectSwarm();
+    const bounds = resolvePlayBounds({ xNorm: 0.55, yNorm: 0.2, wNorm: 0.35, hNorm: 0.6 }, 1600, 900);
+    for (let i = 0; i < 600; i++) {
+      swarm.update(0.03, 1600, 900, webs, true, 3.0, undefined, undefined, { hungryCount: 2, minFullness: 0.3 }, bounds);
+      for (const b of swarm.bugs) {
+        expect(b.x).toBeGreaterThanOrEqual(bounds.left);
+        expect(b.x).toBeLessThanOrEqual(bounds.right);
+        expect(b.y).toBeGreaterThanOrEqual(bounds.bottom);
+        expect(b.y).toBeLessThanOrEqual(bounds.top);
+      }
+    }
+    expect(swarm.bugs.length).toBeGreaterThan(0);
   });
 });

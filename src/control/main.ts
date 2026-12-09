@@ -163,6 +163,8 @@ function render(): void {
               <button id="btn-spawn-bug">${t('btn.spawnBug')}</button>
               <button id="btn-laser"></button>
               <button id="btn-bait"></button>
+              <button id="btn-zone"></button>
+              <button id="btn-clear-zone"></button>
               <button id="btn-lay-egg">${t('btn.layEgg')}</button>
               <button id="btn-weave">${t('btn.weave')}</button>
               <button id="btn-home">${t('btn.buildHome')}</button>
@@ -407,6 +409,20 @@ function render(): void {
   const btnBait = document.getElementById('btn-bait')!;
   btnBait.className = interactiveMode === 'bait' ? 'active-toy' : '';
   btnBait.textContent = interactiveMode === 'bait' ? t('btn.baitStop') : t('btn.bait');
+
+  const btnZone = document.getElementById('btn-zone')!;
+  btnZone.className = interactiveMode === 'zone' ? 'active-toy' : '';
+  btnZone.textContent = interactiveMode === 'zone' ? t('btn.zoneStop') : t('btn.zone');
+
+  const btnClearZone = document.getElementById('btn-clear-zone') as HTMLButtonElement;
+  const pz = config.playZone;
+  btnClearZone.disabled = !pz;
+  btnClearZone.textContent = pz
+    ? t('btn.clearZoneActive', {
+        w: String(Math.round(pz.wNorm * 100)),
+        h: String(Math.round(pz.hNorm * 100)),
+      })
+    : t('btn.clearZone');
 
   const canLayEgg =
     config.pets.length + (config.eggs?.length ?? 0) < MAX_SPIDERS &&
@@ -680,10 +696,13 @@ function wireStaticEvents(): void {
   };
 
   document.getElementById('btn-lay-egg')!.onclick = () => {
+    const pz = config?.playZone;
+    const xNorm = pz ? pz.xNorm + pz.wNorm * (0.2 + Math.random() * 0.6) : 0.2 + Math.random() * 0.6;
+    const yNorm = pz ? pz.yNorm + pz.hNorm * (0.25 + Math.random() * 0.5) : 0.25 + Math.random() * 0.5;
     void invoke('lay_egg_sac_cmd', {
       petId: selectedPetId,
-      xNorm: 0.2 + Math.random() * 0.6,
-      yNorm: 0.25 + Math.random() * 0.5,
+      xNorm,
+      yNorm,
     })
       .then(() => {
         uiNotice = t('notice.eggLaid');
@@ -702,6 +721,18 @@ function wireStaticEvents(): void {
   document.getElementById('btn-bait')!.onclick = () => {
     const next: InteractiveMode = interactiveMode === 'bait' ? 'passive' : 'bait';
     void invoke('set_interactive_mode', { mode: next });
+  };
+  document.getElementById('btn-zone')!.onclick = () => {
+    const next: InteractiveMode = interactiveMode === 'zone' ? 'passive' : 'zone';
+    void invoke('set_interactive_mode', { mode: next });
+  };
+  document.getElementById('btn-clear-zone')!.onclick = () => {
+    void invoke<AppConfig>('set_play_zone', { zone: null })
+      .then((updated) => {
+        config = updated;
+        render();
+      })
+      .catch(() => {});
   };
   document.getElementById('btn-hide-overlay')!.onclick = async () => {
     overlayHidden = await invoke<boolean>('toggle_overlay_hidden');

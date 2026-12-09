@@ -25,7 +25,7 @@ use settings::{
     load_config, merge_client_config, rollover_calendar_day, sanitize_config, SCARE_COOLDOWN, save_config, warm_egg_sac, AppConfig,
     CareActionKind, CareStepResult, EggSacRecord, PetProfile, SettingsState,
 };
-use win32_tracker::{query_virtual_bounds, sample_desktop_snapshot};
+use win32_tracker::{query_virtual_bounds, sample_desktop_snapshot, snapshot_worth_sending};
 
 #[tauri::command]
 fn get_config(state: State<'_, SettingsState>) -> AppConfig {
@@ -372,6 +372,24 @@ fn set_pet_home(
     Ok(updated)
 }
 
+#[tauri::command]
+fn set_play_zone(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    zone: Option<settings::PlayZone>,
+) -> Result<AppConfig, String> {
+    let updated = {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.play_zone = settings::sanitize_play_zone(zone);
+        sanitize_config(cfg.clone())
+    };
+    save_config(&state.path, &updated)?;
+    *state.config.lock().unwrap() = updated.clone();
+    let _ = app.emit_to("control", "config-updated", &updated);
+    let _ = app.emit_to("overlay", "config-updated", &updated);
+    Ok(updated)
+}
+
 #[tauri::command(async)]
 fn assistant_load(state: State<'_, SettingsState>) -> assistant_store::StoredAssistantState {
     let path = assistant_store::assistant_path(&state.path);
@@ -392,6 +410,28 @@ fn is_overlay_hidden(state: State<'_, OverlayRuntimeState>) -> bool {
     *state.hidden_by_user.lock().unwrap()
 }
 
+/// The settings the telemetry loop reads each tick.
+#[derive(Clone, Copy)]
+struct TelemetrySwitches {
+    multi_monitor: bool,
+    vibration_reaction: bool,
+    screen_flash_reaction: bool,
+    hide_on_fullscreen: bool,
+    paused: bool,
+}
+
+impl From<&AppConfig> for TelemetrySwitches {
+    fn from(cfg: &AppConfig) -> Self {
+        Self {
+            multi_monitor: cfg.multi_monitor,
+            vibration_reaction: cfg.vibration_reaction,
+            screen_flash_reaction: cfg.screen_flash_reaction,
+            hide_on_fullscreen: cfg.hide_on_fullscreen,
+            paused: cfg.paused,
+        }
+    }
+}
+
 fn spawn_win32_telemetry(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last_cursor = (0.0, 0.0);
@@ -402,15 +442,18 @@ fn spawn_win32_telemetry(app: AppHandle) {
         let mut prev_instant = Instant::now();
         let mut last_fs_state = false;
 
+        let mut last_sent: Option<win32_tracker::DesktopSnapshot> = None;
         loop {
             let now_instant = Instant::now();
             let dt = (now_instant - prev_instant).as_secs_f64().clamp(0.008, 0.25);
             prev_instant = now_instant;
 
+            // Only the few switches this loop needs: cloning the whole config (pets with
+            // their journals) 60 times a second was the loop's biggest allocation.
             let cfg = {
                 let settings = app.state::<SettingsState>();
                 let guard = settings.config.lock().unwrap();
-                guard.clone()
+                TelemetrySwitches::from(&*guard)
             };
 
             let hidden_by_user = {
@@ -453,8 +496,9 @@ fn spawn_win32_telemetry(app: AppHandle) {
                 sync_overlay_visibility(&app);
             }
 
-            if !hidden_by_user && !should_hide_fs {
+            if !hidden_by_user && !should_hide_fs && snapshot_worth_sending(last_sent.as_ref(), &snap) {
                 let _ = app.emit_to("overlay", "desktop-snapshot", &snap);
+                last_sent = Some(snap);
             }
 
             let sleep_ms = if hidden_by_user || should_hide_fs || cfg.paused {
@@ -570,6 +614,7 @@ pub fn run() {
             toggle_overlay_hidden,
             is_overlay_hidden,
             set_pet_home,
+            set_play_zone,
             assistant_load,
             assistant_save,
             ai::commands::ai_status,

@@ -88,6 +88,11 @@ function segmentDistance(
   );
 }
 
+/** Below this per-frame node motion (px) a web counts as still. */
+const REST_MOTION_PX = 0.004;
+/** A web still for this many frames goes to sleep. */
+const SLEEP_AFTER_FRAMES = 45;
+
 export class WebSystem {
   readonly group = new THREE.Group();
   readonly webs: SilkWeb[] = [];
@@ -95,8 +100,25 @@ export class WebSystem {
   private readonly maxInstances = 500;
   private silkInst: THREE.InstancedMesh | null = null;
   private shadowInst: THREE.InstancedMesh | null = null;
+  /**
+   * Webs at rest sleep: no Verlet solve (8 sub-steps over every strand) and no instance
+   * re-upload until something touches them. Frames each web has been still, by web id.
+   */
+  private readonly stillFrames = new Map<number, number>();
+  /** Strand instances must be rebuilt on the next syncGeometry. */
+  private geometryDirty = true;
 
   constructor(private readonly maxWebs = 5) {}
+
+  /** True while `web` is asleep (settled and untouched). */
+  isAsleep(web: SilkWeb): boolean {
+    return (this.stillFrames.get(web.id) ?? 0) >= SLEEP_AFTER_FRAMES;
+  }
+
+  private wake(web: SilkWeb): void {
+    this.stillFrames.set(web.id, 0);
+    this.geometryDirty = true;
+  }
 
   private ensureMeshes(): void {
     if (this.silkInst) return;
@@ -155,6 +177,7 @@ export class WebSystem {
     stiffness = 0.62,
     tearRatio = 5.5,
   ): void {
+    this.wake(web);
     const dx = web.nodes[b].x - web.nodes[a].x;
     const dy = web.nodes[b].y - web.nodes[a].y;
     const dz = web.nodes[b].z - web.nodes[a].z;
@@ -250,8 +273,17 @@ export class WebSystem {
     const anchorIdx = anchors.map((a) => this.addNode(web, a.x, a.y, a.z ?? 2, true, a));
     const freeIdx: number[] = [];
     for (let i = 0; i < freeNodes; i++) {
-      // Random convex combination keeps every free node inside the anchors' hull.
-      const weights = anchors.map(() => rand() + 0.05);
+      // Spread nodes across the full convex hull: bias roughly half toward pairs of supports
+      // so the tangle reaches out to the corner mouth instead of clumping only at the centroid.
+      const weights = anchors.map(() => rand() * 0.35 + 0.04);
+      if (i % 2 === 0 && anchors.length >= 2) {
+        const p = Math.floor(rand() * anchors.length);
+        const q = (p + 1 + Math.floor(rand() * (anchors.length - 1))) % anchors.length;
+        weights[p] += 1.6 + rand() * 1.4;
+        weights[q] += 0.9 + rand() * 1.1;
+      } else {
+        for (let k = 0; k < weights.length; k++) weights[k] += rand() * 0.85;
+      }
       const sum = weights.reduce((a, b) => a + b, 0);
       let x = 0;
       let y = 0;
@@ -259,7 +291,7 @@ export class WebSystem {
         x += (a.x * weights[k]) / sum;
         y += (a.y * weights[k]) / sum;
       });
-      const idx = this.addNode(web, x, y, 2 + rand() * 10, true);
+      const idx = this.addNode(web, x, y, 2 + rand() * 12, true);
       web.nodes[idx].held = true;
       freeIdx.push(idx);
     }
@@ -293,10 +325,25 @@ export class WebSystem {
             Math.hypot(web.nodes[j].x - web.nodes[from].x, web.nodes[j].y - web.nodes[from].y),
         )
         .slice(0, count);
-    // 1) Mooring lines: every free node hangs from its nearest support.
-    for (const f of freeIdx) plan(nearest(f, anchorIdx, 1)[0], f);
-    // 2) The tangle: each free node tied to its two nearest free neighbours.
-    for (const f of freeIdx) for (const n of nearest(f, freeIdx, 2)) plan(f, n);
+    // 1) Mooring lines: every free node hangs from its nearest support(s), plus wall anchor cables.
+    for (let i = 0; i < anchorIdx.length - 1; i++) {
+      plan(anchorIdx[i], anchorIdx[i + 1]);
+    }
+    if (anchorIdx.length >= 3) {
+      // Diagonal mouth bridge framing the corner opening so the web fills its corner visibly.
+      const mouthNodes = nearest(anchorIdx[0], freeIdx, 1).concat(nearest(anchorIdx[anchorIdx.length - 1], freeIdx, 1));
+      if (mouthNodes.length >= 2) {
+        plan(anchorIdx[0], mouthNodes[0]);
+        plan(mouthNodes[0], mouthNodes[1]);
+        plan(mouthNodes[1], anchorIdx[anchorIdx.length - 1]);
+      }
+    }
+    for (const f of freeIdx) {
+      for (const anc of nearest(f, anchorIdx, 1)) plan(anc, f);
+    }
+    // 2) The tangle: each free node tied to its three nearest free neighbours for rich 3D meshwork.
+    const neighborCount = freeIdx.length >= 12 ? 3 : 2;
+    for (const f of freeIdx) for (const n of nearest(f, freeIdx, neighborCount)) plan(f, n);
 
     this.webs.push(web);
     return web;
@@ -377,6 +424,8 @@ export class WebSystem {
   removeWeb(id: number): void {
     const idx = this.webs.findIndex((w) => w.id === id);
     if (idx >= 0) this.webs.splice(idx, 1);
+    this.stillFrames.delete(id);
+    this.geometryDirty = true;
   }
 
   /** True when starting another web would evict the oldest one. */
@@ -386,16 +435,20 @@ export class WebSystem {
 
   clearAll(): void {
     this.webs.length = 0;
+    this.stillFrames.clear();
+    this.geometryDirty = true;
     this.syncGeometry();
   }
 
   pluckAt(x: number, y: number, strength = 1.0, radius = 95): void {
     const clampedStrength = Math.min(1.6, Math.max(0, strength));
+    if (clampedStrength <= 0) return;
     for (const web of this.webs) {
       for (const n of web.nodes) {
         if (n.pinned) continue;
         const d = Math.hypot(n.x - x, n.y - y);
         if (d < radius) {
+          this.wake(web);
           const falloff = 1 - d / radius;
           n.vibration = Math.min(1.4, n.vibration + clampedStrength * falloff);
           n.oldZ -= clampedStrength * falloff * 2.2;
@@ -417,6 +470,7 @@ export class WebSystem {
         const a = web.nodes[s.a];
         const b = web.nodes[s.b];
         if (segmentDistance(x0, y0, x1, y1, a.x, a.y, b.x, b.y) < radius) {
+          this.wake(web);
           s.broken = true;
           broken++;
         }
@@ -431,6 +485,7 @@ export class WebSystem {
   applyGlobalImpulse(strength: number): void {
     if (strength <= 0.02) return;
     for (const web of this.webs) {
+      this.wake(web);
       for (const n of web.nodes) {
         if (n.pinned) continue;
         n.vibration = Math.min(1.0, n.vibration + strength * 0.4);
@@ -482,21 +537,29 @@ export class WebSystem {
     const damping = 0.91;
 
     for (const web of this.webs) {
+      let anchorsMoved = false;
       for (const n of web.nodes) {
         if (n.pinned && n.windowId !== undefined) {
           const w = winMap.get(n.windowId);
           if (w && n.winOffsetX !== undefined && n.winOffsetY !== undefined) {
-            n.x = w.left + n.winOffsetX;
-            n.y = w.bottom + n.winOffsetY;
+            const nx = w.left + n.winOffsetX;
+            const ny = w.bottom + n.winOffsetY;
+            if (Math.abs(nx - n.x) > 1e-3 || Math.abs(ny - n.y) > 1e-3) anchorsMoved = true;
+            n.x = nx;
+            n.y = ny;
             n.oldX = n.x;
             n.oldY = n.y;
           } else if (!w) {
             n.pinned = false;
             n.windowId = undefined;
+            anchorsMoved = true;
           }
         }
-        n.vibration = Math.max(0, n.vibration - safeDt * 1.8);
       }
+      if (anchorsMoved) this.wake(web);
+      if (this.isAsleep(web)) continue;
+      this.geometryDirty = true;
+      for (const n of web.nodes) n.vibration = Math.max(0, n.vibration - safeDt * 1.8);
 
       for (const n of web.nodes) {
         if (n.pinned) continue;
@@ -573,12 +636,23 @@ export class WebSystem {
         web.centerX = sx / count;
         web.centerY = sy / count;
       }
+
+      // Settled when no free node moved noticeably and the silk stopped trembling.
+      let motion = 0;
+      for (const n of web.nodes) {
+        if (n.pinned) continue;
+        motion = Math.max(motion, Math.abs(n.x - n.oldX) + Math.abs(n.y - n.oldY) + Math.abs(n.z - n.oldZ), n.vibration);
+      }
+      const still = motion < REST_MOTION_PX ? (this.stillFrames.get(web.id) ?? 0) + 1 : 0;
+      this.stillFrames.set(web.id, still);
     }
 
     // Remove webs whose strands have completely broken
     for (let i = this.webs.length - 1; i >= 0; i--) {
       if (this.webs[i].strands.length > 0 && !this.webs[i].strands.some((s) => !s.broken)) {
+        this.stillFrames.delete(this.webs[i].id);
         this.webs.splice(i, 1);
+        this.geometryDirty = true;
       }
     }
   }
@@ -586,6 +660,9 @@ export class WebSystem {
   syncGeometry(): void {
     this.ensureMeshes();
     if (!this.silkInst || !this.shadowInst) return;
+    // Every web asleep and nothing added or removed: the instances on the GPU are current.
+    if (!this.geometryDirty) return;
+    this.geometryDirty = false;
 
     let idx = 0;
     const col = new THREE.Color();
@@ -608,7 +685,7 @@ export class WebSystem {
         TMP_QUAT.setFromUnitVectors(UP_Y, TMP_DIR);
 
         const vib = Math.min(1, (a.vibration + b.vibration) * 0.5);
-        const thick = 0.85 + vib * 0.45;
+        const thick = 0.96 + vib * 0.45;
         TMP_SCALE.set(thick, len, thick);
         TMP_MAT.compose(TMP_MID, TMP_QUAT, TMP_SCALE);
         this.silkInst.setMatrixAt(idx, TMP_MAT);

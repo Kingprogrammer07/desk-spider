@@ -2,7 +2,15 @@ import type { Lang } from './i18n';
 
 export type SpiderSpeciesId = 'jumping' | 'wolf' | 'black_widow';
 
-export type InteractiveMode = 'passive' | 'laser' | 'bait' | 'pet';
+export type InteractiveMode = 'passive' | 'laser' | 'bait' | 'pet' | 'zone';
+
+/** Normalized playpen rectangle in +Y-up overlay space (origin at bottom-left, values in 0..1). */
+export interface PlayZone {
+  xNorm: number;
+  yNorm: number;
+  wNorm: number;
+  hNorm: number;
+}
 
 export type InsectKind = 'fruit_fly' | 'mosquito' | 'moth' | 'firefly';
 
@@ -132,6 +140,8 @@ export interface AppConfig {
   assistantOverlay: boolean;
   /** Save per-spider AI chat turns locally on disk (clearable, control window only). */
   aiSaveHistory: boolean;
+  /** Optional user-drawn playpen boundary; null/undefined means full desktop. */
+  playZone?: PlayZone | null;
 }
 
 /** Mirrors `AiProvider` in src-tauri/src/ai/mod.rs. */

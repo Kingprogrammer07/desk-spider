@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { resolvePlayBounds } from '../src/engine/playZone';
 import { findWebSite, listWebSites } from '../src/engine/webSites';
 import type { WorldWindow } from '../src/engine/windowWorld';
 
@@ -100,6 +101,25 @@ describe('web sites', () => {
         expect(a.y).toBeGreaterThanOrEqual(0);
         expect(a.y).toBeLessThanOrEqual(SH);
       }
+    }
+  });
+
+  it('spans large ~320 px desktop corners for black widows on standard monitors', () => {
+    const topLeft = listWebSites(SW, SH, []).find((s) => s.kind === 'screen_corner' && s.hubX < 250 && s.hubY > SH - 250);
+    expect(topLeft).toBeDefined();
+    expect(Math.max(...topLeft!.anchors.map((a) => a.x))).toBe(320);
+  });
+
+  it('uses custom playZone corners as enclosure walls even if background windows sit behind it', () => {
+    const maximised = win(1, -8, -8, SW + 16, SH + 16);
+    const bounds = resolvePlayBounds({ xNorm: 0.6, yNorm: 0.2, wNorm: 0.35, hNorm: 0.6 }, SW, SH);
+    const sites = listWebSites(SW, SH, [maximised], bounds).filter((s) => s.kind === 'screen_corner');
+    expect(sites).toHaveLength(4);
+    for (const s of sites) {
+      expect(s.hubX).toBeGreaterThanOrEqual(bounds.left);
+      expect(s.hubX).toBeLessThanOrEqual(bounds.right);
+      expect(s.hubY).toBeGreaterThanOrEqual(bounds.bottom);
+      expect(s.hubY).toBeLessThanOrEqual(bounds.top);
     }
   });
 });

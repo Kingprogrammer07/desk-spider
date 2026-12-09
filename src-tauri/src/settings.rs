@@ -201,6 +201,15 @@ pub struct PetProfile {
     pub journal: Vec<JournalEntry>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayZone {
+    pub x_norm: f64,
+    pub y_norm: f64,
+    pub w_norm: f64,
+    pub h_norm: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -254,6 +263,9 @@ pub struct AppConfig {
     /// Persist per-spider AI chat turns locally on disk (clearable).
     #[serde(default = "default_true")]
     pub ai_save_history: bool,
+    /// Optional user-drawn boundary enclosure (normalized +Y-up coords in 0..1).
+    #[serde(default)]
+    pub play_zone: Option<PlayZone>,
 }
 
 impl Default for PetProfile {
@@ -321,6 +333,7 @@ impl Default for AppConfig {
             break_minutes: default_break_min(),
             assistant_overlay: true,
             ai_save_history: true,
+            play_zone: None,
         }
     }
 }
@@ -460,6 +473,32 @@ pub const MAX_SPIDERS: usize = 5;
 /// The Terrarium input allows 20; older or hand-edited configs are cut here.
 pub const MAX_PET_NAME_CHARS: usize = 40;
 
+/// Smallest play zone side as a share of the screen.
+pub const MIN_PLAY_ZONE_NORM: f64 = 0.05;
+
+pub fn sanitize_play_zone(zone: Option<PlayZone>) -> Option<PlayZone> {
+    let z = zone?;
+    if !z.x_norm.is_finite()
+        || !z.y_norm.is_finite()
+        || !z.w_norm.is_finite()
+        || !z.h_norm.is_finite()
+    {
+        return None;
+    }
+    // The overlay accepts any drawn box from 140x120 px, i.e. a few % of a screen: keep
+    // small boxes as drawn (a 15 % floor used to grow and shift them).
+    let x = z.x_norm.clamp(0.0, 1.0 - MIN_PLAY_ZONE_NORM);
+    let y = z.y_norm.clamp(0.0, 1.0 - MIN_PLAY_ZONE_NORM);
+    let w = z.w_norm.clamp(MIN_PLAY_ZONE_NORM, 1.0 - x);
+    let h = z.h_norm.clamp(MIN_PLAY_ZONE_NORM, 1.0 - y);
+    Some(PlayZone {
+        x_norm: x,
+        y_norm: y,
+        w_norm: w.min(1.0 - x),
+        h_norm: h.min(1.0 - y),
+    })
+}
+
 pub fn sanitize_config(mut cfg: AppConfig) -> AppConfig {
     let today = current_local_ymd();
     cfg.ai_model = cfg.ai_model.trim().to_string();
@@ -529,6 +568,7 @@ pub fn sanitize_config(mut cfg: AppConfig) -> AppConfig {
     if cfg.language == Language::Unknown {
         cfg.language = Language::Uz;
     }
+    cfg.play_zone = sanitize_play_zone(cfg.play_zone);
     cfg
 }
 
@@ -1312,5 +1352,34 @@ mod tests {
         let merged = merge_client_config(&clean, incoming);
         assert_eq!(merged.pets[0].home_x_norm, None);
         assert_eq!(merged.pets[0].home_y_norm, None);
+    }
+
+    #[test]
+    fn play_zone_bounds_are_sanitized_and_invalid_ones_dropped() {
+        let mut cfg = AppConfig::default();
+        cfg.play_zone = Some(PlayZone {
+            x_norm: 0.95,
+            y_norm: -0.2,
+            w_norm: 0.5,
+            h_norm: 0.05,
+        });
+        let clean = sanitize_config(cfg.clone());
+        let pz = clean.play_zone.unwrap();
+        assert!((pz.x_norm - 0.95).abs() < 1e-6);
+        assert!((pz.y_norm - 0.0).abs() < 1e-6);
+        assert!((pz.w_norm - 0.05).abs() < 1e-6, "cut to what is left of the screen");
+        assert!((pz.h_norm - 0.05).abs() < 1e-6);
+
+        // A small box drawn mid-screen is kept exactly as drawn.
+        cfg.play_zone = Some(PlayZone { x_norm: 0.3, y_norm: 0.4, w_norm: 0.1, h_norm: 0.14 });
+        assert_eq!(sanitize_config(cfg.clone()).play_zone, cfg.play_zone);
+
+        cfg.play_zone = Some(PlayZone {
+            x_norm: f64::NAN,
+            y_norm: 0.1,
+            w_norm: 0.5,
+            h_norm: 0.5,
+        });
+        assert_eq!(sanitize_config(cfg).play_zone, None);
     }
 }
