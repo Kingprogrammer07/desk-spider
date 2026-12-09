@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { getSpeciesSpec } from '../shared/species';
 import type { PetProfile } from '../shared/types';
-import { GlbSpiderRig, configureModelDecoding } from '../engine/glbSpiderRig';
+import { GlbSpiderRig } from '../engine/glbSpiderRig';
 import type { SpiderRigLike } from '../engine/spiderModel';
 import { CALM_FPS, FramePacer } from '../shared/framePacing';
 
@@ -38,7 +38,6 @@ export class PreviewStudio {
       powerPreference: 'high-performance',
     });
     this.renderer.setClearColor(0x000000, 0);
-    configureModelDecoding(this.renderer);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = true;

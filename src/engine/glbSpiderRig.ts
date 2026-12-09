@@ -1,7 +1,6 @@
 import { CUTE_TINT_STRENGTH, isCuteTint } from '../shared/tints';
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { SpeciesSpec } from '../shared/types';
 import type { LegJoints, StepScheduler, Vec3 } from './ikGait';
@@ -15,19 +14,6 @@ export type GlbAnimState = 'Idle' | 'Walk' | 'Pounce' | 'Groom' | 'HappyDance' |
 
 const glbCache = new Map<string, Promise<GLTF | null>>();
 let sharedLoader: GLTFLoader | null = null;
-let ktx2Loader: KTX2Loader | null = null;
-
-/**
- * The models' textures are KTX2 (Basis Universal: ETC1S colour maps, UASTC normal maps),
- * which stay compressed on the GPU, ~4-8x smaller than PNG decoded to RGBA. The loader
- * picks the best GPU format this renderer supports. Call once per renderer before loading.
- */
-export function configureModelDecoding(renderer: THREE.WebGLRenderer): void {
-  if (ktx2Loader) return;
-  ktx2Loader = new KTX2Loader().setTranscoderPath('/basis/').detectSupport(renderer);
-  sharedLoader ??= new GLTFLoader();
-  sharedLoader.setKTX2Loader(ktx2Loader);
-}
 
 /**
  * Drops a cached model and frees its GPU buffers and textures. Only call it when nothing
@@ -61,7 +47,9 @@ export function loadCachedGlb(url: string): Promise<GLTF | null> {
     return empty;
   }
 
-  sharedLoader ??= new GLTFLoader();
+  if (!sharedLoader) {
+    sharedLoader = new GLTFLoader();
+  }
 
   const p = sharedLoader.loadAsync(url).catch((err) => {
     console.warn(`GLB asset unavailable (${url}), keeping procedural fallback:`, err);
