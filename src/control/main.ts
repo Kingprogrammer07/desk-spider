@@ -433,6 +433,7 @@ function render(): void {
 
   const canLayEgg =
     config.pets.length + (config.eggs?.length ?? 0) < MAX_SPIDERS &&
+    !(config.eggs ?? []).some((e) => e.motherPetId === pet.id) &&
     (config.sandboxGrowth || ((pet.stage === 'adult' || pet.stage === 'matriarch') && affection >= 70));
   const btnLayEgg = document.getElementById('btn-lay-egg') as HTMLButtonElement;
   btnLayEgg.disabled = !canLayEgg;
@@ -703,20 +704,14 @@ function wireStaticEvents(): void {
   };
 
   document.getElementById('btn-lay-egg')!.onclick = () => {
-    const pz = config?.playZone;
-    const xNorm = pz ? pz.xNorm + pz.wNorm * (0.2 + Math.random() * 0.6) : 0.2 + Math.random() * 0.6;
-    const yNorm = pz ? pz.yNorm + pz.hNorm * (0.25 + Math.random() * 0.5) : 0.25 + Math.random() * 0.5;
-    void invoke('lay_egg_sac_cmd', {
-      petId: selectedPetId,
-      xNorm,
-      yNorm,
-    })
+    // The mother chooses the spot herself (her web, her home nook), walks there and spins
+    // the sac; the backend records it when she is done.
+    void invoke('dispatch_overlay_action', { action: 'lay_egg', payload: selectedPetId })
       .then(() => {
-        uiNotice = t('notice.eggLaid');
-        void invoke('dispatch_overlay_action', { action: 'lay_egg', payload: selectedPetId });
+        uiNotice = t('notice.eggLaying');
         render();
       })
-      .catch((e) => {
+      .catch((e: unknown) => {
         uiNotice = translateError(e);
         render();
       });

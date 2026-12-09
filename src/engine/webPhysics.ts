@@ -49,7 +49,6 @@ export interface SilkWeb {
   plannedStrands?: Array<[number, number]>;
 }
 
-const UP_Y = new THREE.Vector3(0, 1, 0);
 const TMP_A = new THREE.Vector3();
 const TMP_B = new THREE.Vector3();
 const TMP_DIR = new THREE.Vector3();
@@ -87,6 +86,34 @@ function segmentDistance(
     pointSegmentDistance(dx, dy, ax, ay, bx, by),
   );
 }
+
+/** Silk ribbon width in px (its edges fade out, so it reads thinner and smooth). */
+const SILK_WIDTH = 2.0;
+const AXIS_Z = new THREE.Vector3(0, 0, 1);
+
+/** 1D alpha profile across a ribbon: opaque core, soft edges (alphaMap reads green). */
+function silkEdgeTexture(): THREE.DataTexture {
+  const w = 32;
+  const data = new Uint8Array(w * 4);
+  for (let i = 0; i < w; i++) {
+    const x = (i + 0.5) / w; // 0..1 across the ribbon
+    const a = Math.pow(Math.max(0, 1 - Math.pow(2 * x - 1, 2)), 1.4);
+    const v = Math.round(a * 255);
+    data.set([v, v, v, 255], i * 4);
+  }
+  const tex = new THREE.DataTexture(data, w, 1, THREE.RGBAFormat);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Mooring points along a wall are at most this far apart (px). */
+const MOORING_SPACING = 55;
+/** Radials per web (moorings beyond this are dropped). */
+const MAX_SPOKES = 12;
+/** Neighbouring radials further apart than this face the open mouth: no ring across it. */
+const MAX_RING_GAP_RAD = (100 * Math.PI) / 180;
 
 /** Below this per-frame node motion (px) a web counts as still. */
 const REST_MOTION_PX = 0.004;
@@ -127,18 +154,24 @@ export class WebSystem {
 
   private ensureMeshes(): void {
     if (this.silkInst) return;
-    const geo = new THREE.CylinderGeometry(0.65, 0.65, 1, 4, 1, true);
+    // Each strand is a flat ribbon facing the (orthographic, top-down) camera whose alpha
+    // fades out across its width: a smooth, anti-aliased thread at any screen scale. The
+    // old 4-sided cylinders aliased into jagged, uneven lines without MSAA.
+    const geo = new THREE.PlaneGeometry(1, 1);
+    const edgeFade = silkEdgeTexture();
 
     const shadowMat = new THREE.MeshBasicMaterial({
       color: 0x0f172a,
       transparent: true,
-      opacity: 0.3,
+      opacity: 0.16,
+      alphaMap: edgeFade,
       depthWrite: false,
     });
     const silkMat = new THREE.MeshBasicMaterial({
-      color: 0xf1f5f9,
+      color: 0xffffff,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.92,
+      alphaMap: edgeFade,
       depthWrite: false,
     });
 
@@ -255,12 +288,13 @@ export class WebSystem {
   }
 
   /**
-   * Begins an irregular 3D tangle web (Theridiidae "cobweb", e.g. black widows): free
-   * nodes scattered inside the hull of the anchors at varying depth, each tied to its
-   * nearest neighbours. No strands exist yet; `layPlannedStrand` adds them one by one,
-   * support-attached strands first, as the spider walks the scaffold.
+   * Begins a corner sheet web: a hub out in the corner, radial lines to points along the
+   * supporting walls (never across the open mouth) and rings of silk between neighbouring
+   * radials, slightly irregular like real silk but clean and readable. No strands exist
+   * yet; `layPlannedStrand` adds them in building order (each radial walked in or out,
+   * then the rings) as the spider walks the scaffold. Unlaid nodes hold still.
    */
-  beginTangleWeb(anchors: WebAnchorInput[], rand: () => number, freeNodes = 9): SilkWeb | null {
+  beginSheetWeb(anchors: WebAnchorInput[], rand: () => number): SilkWeb | null {
     if (anchors.length < 3) return null;
     if (this.webs.length >= this.maxWebs) this.webs.shift();
 
@@ -275,80 +309,109 @@ export class WebSystem {
       hubIndex: 0,
       plannedStrands: [],
     };
-    const anchorIdx = anchors.map((a) => this.addNode(web, a.x, a.y, a.z ?? 2, true, a));
-    const freeIdx: number[] = [];
-    for (let i = 0; i < freeNodes; i++) {
-      // Spread nodes across the full convex hull: bias roughly half toward pairs of supports
-      // so the tangle reaches out to the corner mouth instead of clumping only at the centroid.
-      const weights = anchors.map(() => rand() * 0.35 + 0.04);
-      if (i % 2 === 0 && anchors.length >= 2) {
-        const p = Math.floor(rand() * anchors.length);
-        const q = (p + 1 + Math.floor(rand() * (anchors.length - 1))) % anchors.length;
-        weights[p] += 1.6 + rand() * 1.4;
-        weights[q] += 0.9 + rand() * 1.1;
-      } else {
-        for (let k = 0; k < weights.length; k++) weights[k] += rand() * 0.85;
+    const cx0 = anchors.reduce((s, a) => s + a.x, 0) / anchors.length;
+    const cy0 = anchors.reduce((s, a) => s + a.y, 0) / anchors.length;
+    const angleOf = (a: WebAnchorInput) => Math.atan2(a.y - cy0, a.x - cx0);
+    const byAngle = [...anchors].sort((a, b) => angleOf(a) - angleOf(b));
+    // Start right after the widest angular gap (the corner's open mouth), so the radials run
+    // wall to wall in order and the mouth falls between the last and the first.
+    let mouth = 0;
+    let widest = -1;
+    let secondWidest = -1;
+    for (let i = 0; i < byAngle.length; i++) {
+      const next = byAngle[(i + 1) % byAngle.length];
+      let gap = angleOf(next) - angleOf(byAngle[i]);
+      if (gap <= 0) gap += 2 * Math.PI;
+      if (gap > widest) {
+        secondWidest = widest;
+        widest = gap;
+        mouth = i;
+      } else if (gap > secondWidest) {
+        secondWidest = gap;
       }
-      const sum = weights.reduce((a, b) => a + b, 0);
-      let x = 0;
-      let y = 0;
-      anchors.forEach((a, k) => {
-        x += (a.x * weights[k]) / sum;
-        y += (a.y * weights[k]) / sum;
-      });
-      const idx = this.addNode(web, x, y, 2 + rand() * 12, true);
-      web.nodes[idx].held = true;
-      freeIdx.push(idx);
     }
+    // One clear opening (a corner): pull the hub toward it. Two similar openings (a gap
+    // between two walls): keep it centred.
+    const hubPull = widest > secondWidest * 1.4 ? 0.4 : 0;
+    const sorted = [...byAngle.slice(mouth + 1), ...byAngle.slice(0, mouth + 1)];
 
-    const centerX = web.nodes.reduce((s, n) => s + n.x, 0) / web.nodes.length;
-    const centerY = web.nodes.reduce((s, n) => s + n.y, 0) / web.nodes.length;
-    web.centerX = centerX;
-    web.centerY = centerY;
-    web.radius = Math.max(30, ...anchors.map((a) => Math.hypot(a.x - centerX, a.y - centerY)));
-    // The spider waits on the free node nearest the middle.
-    web.hubIndex = freeIdx.reduce((best, i) =>
-      Math.hypot(web.nodes[i].x - centerX, web.nodes[i].y - centerY) <
-      Math.hypot(web.nodes[best].x - centerX, web.nodes[best].y - centerY)
-        ? i
-        : best,
-    );
+    // Extra mooring points along each wall (between two anchors on the same wall line and
+    // the same window), so the radials fan out evenly instead of 3-4 long cables.
+    const moorings: WebAnchorInput[] = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const a = sorted[i];
+      moorings.push(a);
+      if (i === sorted.length - 1) break; // last to first is the open mouth
+      const b = sorted[i + 1];
+      const sameWall = (Math.abs(a.x - b.x) < 2 || Math.abs(a.y - b.y) < 2) && a.windowId === b.windowId;
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      if (!sameWall || len < 2 * MOORING_SPACING) continue;
+      const extra = Math.min(4, Math.floor(len / MOORING_SPACING) - 1);
+      for (let k = 1; k <= extra; k++) {
+        const t = k / (extra + 1);
+        const p: WebAnchorInput = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: 2 };
+        if (a.windowId !== undefined && a.winOffsetX !== undefined && a.winOffsetY !== undefined && b.winOffsetX !== undefined && b.winOffsetY !== undefined) {
+          p.windowId = a.windowId;
+          p.winOffsetX = a.winOffsetX + (b.winOffsetX - a.winOffsetX) * t;
+          p.winOffsetY = a.winOffsetY + (b.winOffsetY - a.winOffsetY) * t;
+        }
+        moorings.push(p);
+      }
+    }
+    const spokes = moorings.slice(0, MAX_SPOKES);
+    // Hub a little out from the corner, toward the open mouth, so the web fills the corner.
+    const meanX = spokes.reduce((s, a) => s + a.x, 0) / spokes.length;
+    const meanY = spokes.reduce((s, a) => s + a.y, 0) / spokes.length;
+    const mouthX = (spokes[0].x + spokes[spokes.length - 1].x) / 2;
+    const mouthY = (spokes[0].y + spokes[spokes.length - 1].y) / 2;
+    const hubX = meanX * (1 - hubPull) + mouthX * hubPull;
+    const hubY = meanY * (1 - hubPull) + mouthY * hubPull;
+    const hub = this.addNode(web, hubX, hubY, 4, true);
+    web.nodes[hub].held = true;
+    web.hubIndex = hub;
 
-    const seen = new Set<string>();
-    const plan = (a: number, b: number) => {
-      const key = a < b ? `${a}-${b}` : `${b}-${a}`;
-      if (a === b || seen.has(key)) return;
-      seen.add(key);
-      web.plannedStrands!.push([a, b]);
+    const ringTs = [0.2, 0.36, 0.52, 0.68, 0.84];
+    const spokeRings: number[][] = [];
+    for (const m of spokes) {
+      const ring: number[] = [];
+      for (const t of ringTs) {
+        const tj = t + (rand() - 0.5) * 0.06; // a hand-made look, not a drawn grid
+        const idx = this.addNode(web, hubX + (m.x - hubX) * tj, hubY + (m.y - hubY) * tj, 3 + rand() * 3, true);
+        web.nodes[idx].held = true;
+        ring.push(idx);
+      }
+      ring.push(this.addNode(web, m.x, m.y, m.z ?? 2, true, m));
+      spokeRings.push(ring);
+    }
+    web.ringNodesBySpoke = spokeRings;
+    web.centerX = hubX;
+    web.centerY = hubY;
+    web.radius = Math.max(30, ...spokes.map((m) => Math.hypot(m.x - hubX, m.y - hubY)));
+
+    const plan = (a: number, b: number) => web.plannedStrands!.push([a, b]);
+    const n = spokeRings.length;
+    // 1) Radials, walked alternately outward and inward (the last one outward), so each
+    //    starts where the last ended or a short walk along the wall from it.
+    spokeRings.forEach((ring, s) => {
+      const path = [hub, ...ring];
+      if ((n - 1 - s) % 2 === 1) path.reverse();
+      for (let k = 0; k < path.length - 1; k++) plan(path[k], path[k + 1]);
+    });
+    // 2) Rings from the outside in, back and forth, skipping the wide open mouth.
+    const angle = (i: number) => Math.atan2(spokes[i].y - hubY, spokes[i].x - hubX);
+    const bridged = (a: number, b: number) => {
+      let gap = Math.abs(angle(b) - angle(a));
+      if (gap > Math.PI) gap = 2 * Math.PI - gap;
+      return gap <= MAX_RING_GAP_RAD;
     };
-    const nearest = (from: number, pool: number[], count: number) =>
-      pool
-        .filter((i) => i !== from)
-        .sort(
-          (i, j) =>
-            Math.hypot(web.nodes[i].x - web.nodes[from].x, web.nodes[i].y - web.nodes[from].y) -
-            Math.hypot(web.nodes[j].x - web.nodes[from].x, web.nodes[j].y - web.nodes[from].y),
-        )
-        .slice(0, count);
-    // 1) Mooring lines: every free node hangs from its nearest support(s), plus wall anchor cables.
-    for (let i = 0; i < anchorIdx.length - 1; i++) {
-      plan(anchorIdx[i], anchorIdx[i + 1]);
-    }
-    if (anchorIdx.length >= 3) {
-      // Diagonal mouth bridge framing the corner opening so the web fills its corner visibly.
-      const mouthNodes = nearest(anchorIdx[0], freeIdx, 1).concat(nearest(anchorIdx[anchorIdx.length - 1], freeIdx, 1));
-      if (mouthNodes.length >= 2) {
-        plan(anchorIdx[0], mouthNodes[0]);
-        plan(mouthNodes[0], mouthNodes[1]);
-        plan(mouthNodes[1], anchorIdx[anchorIdx.length - 1]);
+    for (let r = ringTs.length - 1, pass = 0; r >= 0; r--, pass++) {
+      const backward = pass % 2 === 0; // the outer ring starts at the last radial
+      for (let k = 0; k < n - 1; k++) {
+        const s = backward ? n - 1 - k : k;
+        const t = backward ? s - 1 : s + 1;
+        if (bridged(s, t)) plan(spokeRings[s][r], spokeRings[t][r]);
       }
     }
-    for (const f of freeIdx) {
-      for (const anc of nearest(f, anchorIdx, 1)) plan(anc, f);
-    }
-    // 2) The tangle: each free node tied to its three nearest free neighbours for rich 3D meshwork.
-    const neighborCount = freeIdx.length >= 12 ? 3 : 2;
-    for (const f of freeIdx) for (const n of nearest(f, freeIdx, neighborCount)) plan(f, n);
 
     this.webs.push(web);
     return web;
@@ -686,22 +749,28 @@ export class WebSystem {
         if (len < 0.25) continue;
 
         TMP_MID.addVectors(TMP_A, TMP_B).multiplyScalar(0.5);
-        TMP_DIR.divideScalar(len);
-        TMP_QUAT.setFromUnitVectors(UP_Y, TMP_DIR);
+        const len2d = Math.hypot(TMP_DIR.x, TMP_DIR.y);
+        if (len2d < 0.25) continue;
+        // Ribbon lies in the screen plane, its long axis along the strand.
+        TMP_QUAT.setFromAxisAngle(AXIS_Z, Math.atan2(TMP_DIR.y, TMP_DIR.x) - Math.PI / 2);
 
         const vib = Math.min(1, (a.vibration + b.vibration) * 0.5);
-        const thick = 0.96 + vib * 0.45;
-        TMP_SCALE.set(thick, len, thick);
+        const width = SILK_WIDTH + vib * 0.8;
+        TMP_SCALE.set(width, len2d, 1);
         TMP_MAT.compose(TMP_MID, TMP_QUAT, TMP_SCALE);
         this.silkInst.setMatrixAt(idx, TMP_MAT);
 
-        col.setRGB(0.88 + vib * 0.12, 0.92 + vib * 0.08, 0.97 + vib * 0.03);
+        // Pearly silk; strands nearer the viewer catch a little more light, trembling ones glint.
+        const depth = Math.min(1, Math.max(0, ((a.z + b.z) * 0.5) / 14));
+        const glow = 0.86 + depth * 0.08 + vib * 0.06;
+        col.setRGB(glow, glow + 0.02, Math.min(1, glow + 0.08));
         this.silkInst.setColorAt(idx, col);
 
-        TMP_MID.x += 1.0;
-        TMP_MID.y -= 1.0;
+        // Soft drop shadow on the desk, offset away from the light.
+        TMP_MID.x += 2.2;
+        TMP_MID.y -= 2.6;
         TMP_MID.z = Math.max(0.2, TMP_MID.z - 0.6);
-        TMP_SCALE.set(thick * 1.12, len, thick * 1.12);
+        TMP_SCALE.set(width * 2.2, len2d, 1);
         TMP_MAT.compose(TMP_MID, TMP_QUAT, TMP_SCALE);
         this.shadowInst.setMatrixAt(idx, TMP_MAT);
 

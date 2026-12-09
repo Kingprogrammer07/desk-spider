@@ -225,6 +225,10 @@ export class SpiderBrain {
   private petCooldownSec = 0;
   private activeEggId: string | null = null;
   private eggSpinRequested = false;
+  /** Where the egg sac being spun goes (chosen by triggerSpinEggSac). */
+  private eggSpot: { x: number; y: number } | null = null;
+  /** Walking to `eggSpot` before spinning. */
+  private pendingEggGoal: { x: number; y: number } | null = null;
   /** How long a hurried cursor has stayed inside the flee radius (debounces jittery samples). */
   private cursorThreatSec = 0;
   /** After a dash the spider stays wary: no greeting or hunting near the cursor for a moment. */
@@ -545,6 +549,7 @@ export class SpiderBrain {
     this.pendingWeaveSite = null;
     if (next !== 'WANDER') {
       this.pendingHomeGoal = null;
+      this.pendingEggGoal = null;
     }
     if (next === 'BUILD_HOME') {
       this.homeCommitEmitted = false;
@@ -619,10 +624,41 @@ export class SpiderBrain {
     callbacks.onCareAction?.(this.pet.id, 'pet', this.pos.x, this.pos.y);
   }
 
-  /** Triggered when an Adult spider starts spinning an Egg Sac at current or safe spot. */
-  triggerSpinEggSac(): void {
+  /**
+   * An adult mother lays an egg sac where her species would: a cobweb weaver hangs it in
+   * her own web near the hub, others tuck it into their home nook (or a sheltered nook
+   * they pick now). She walks there first and spins it on the spot.
+   */
+  triggerSpinEggSac(world: WindowWorld, webs: WebSystem): void {
+    const spot = this.eggSite(world, webs);
+    this.eggSpot = spot;
     this.eggSpinRequested = false;
-    this.transitionTo('SPIN_EGG_SAC', 3.2);
+    const dist = Math.hypot(spot.x - this.pos.x, spot.y - this.pos.y);
+    if (dist < 28) {
+      this.transitionTo('SPIN_EGG_SAC', 3.2);
+      return;
+    }
+    const estSec = dist / Math.max(40, this.spec.walkSpeed * this.pet.scale);
+    this.transitionTo('WANDER', Math.max(10, estSec + 5));
+    this.pendingEggGoal = spot;
+    this.targetPos = { x: spot.x, y: spot.y, z: 0 };
+  }
+
+  /** Where this mother puts her egg sac (see triggerSpinEggSac), inside the play zone. */
+  eggSite(world: WindowWorld, webs: WebSystem): { x: number; y: number } {
+    const b = this.currentBounds(world.screenW, world.screenH);
+    const web = this.hasIntactOwnWeb(webs) ? webs.webs.find((w) => w.id === this.ownWebId) : undefined;
+    let raw: { x: number; y: number };
+    if (web) {
+      const hub = web.nodes[web.hubIndex];
+      // Hung in the tangle just above the hub, where she sits guarding it.
+      raw = { x: hub.x, y: hub.y + Math.min(40, web.radius * 0.35) };
+    } else if (typeof this.pet.homeXNorm === 'number' && typeof this.pet.homeYNorm === 'number') {
+      raw = { x: this.pet.homeXNorm * world.screenW, y: this.pet.homeYNorm * world.screenH };
+    } else {
+      raw = this.pickHomeSpot(world);
+    }
+    return clampPointToBounds(raw.x, raw.y, b, 40);
   }
 
   /**
@@ -701,7 +737,7 @@ export class SpiderBrain {
    * a 3D tangle laid strand by strand, mooring lines to the supports first.
    */
   private startWeaving(site: WebSite, webs: WebSystem): boolean {
-    const web = webs.beginTangleWeb(site.anchors, () => this.rand(), 16);
+    const web = webs.beginSheetWeb(site.anchors, () => this.rand());
     if (!web || !web.plannedStrands) return false;
     this.ownWebId = web.id;
     this.failedWeaveSites = this.failedWeaveSites.filter(
@@ -1120,7 +1156,13 @@ export class SpiderBrain {
         this.pos.z += (0 - this.pos.z) * perFrame(0.2, safeDt);
         this.steerToward(this.targetPos.x, this.targetPos.y, desiredSpeed, safeDt);
         const rem = Math.hypot(this.targetPos.x - this.pos.x, this.targetPos.y - this.pos.y);
-        if (this.pendingHomeGoal && rem < 28) {
+        if (this.pendingEggGoal && (rem < 28 || this.stateTimer <= 0)) {
+          // At the chosen spot (or held up on the way: spin where she is).
+          if (rem >= 28) this.eggSpot = { x: this.pos.x, y: this.pos.y };
+          this.pendingEggGoal = null;
+          this.eggSpinRequested = false;
+          this.transitionTo('SPIN_EGG_SAC', 3.2);
+        } else if (this.pendingHomeGoal && rem < 28) {
           this.pendingHomeGoal = null;
           this.transitionTo('BUILD_HOME', 3.0);
         } else if (this.pendingHomeGoal && this.stateTimer <= 0) {
@@ -1528,8 +1570,11 @@ export class SpiderBrain {
         this.heading = this.timeSec * 6.0;
         if (this.stateTimer <= 0.4 && !this.eggSpinRequested) {
           this.eggSpinRequested = true;
-          const xNorm = Math.max(0.12, Math.min(0.88, this.pos.x / Math.max(100, world.screenW)));
-          const yNorm = Math.max(0.12, Math.min(0.88, this.pos.y / Math.max(100, world.screenH)));
+          // The sac goes on the chosen spot, not wherever the spinning dance ended.
+          const at = this.eggSpot ?? { x: this.pos.x, y: this.pos.y };
+          this.eggSpot = null;
+          const xNorm = Math.max(0.02, Math.min(0.98, at.x / Math.max(100, world.screenW)));
+          const yNorm = Math.max(0.02, Math.min(0.98, at.y / Math.max(100, world.screenH)));
           callbacks.onSpinEggRequest?.(this.pet.id, xNorm, yNorm);
           callbacks.onSilkPluck?.(this.pos.x, this.pos.y, 0.85);
         }
@@ -2019,7 +2064,8 @@ export class SpiderBrain {
         }
         break;
       case 'wait_at_hub':
-        this.transitionTo('IDLE_BREATHE', 3.0 + this.rand() * 3.0);
+        // Sitting at the hub, legs on the threads, feeling for vibrations.
+        this.transitionTo('IDLE_BREATHE', 8.0 + this.rand() * 7.0);
         return;
       case 'watch_user':
         // Curious spiders watch the cursor from where they are instead of approaching it

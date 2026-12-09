@@ -136,6 +136,7 @@ export const en: Record<MessageKey, string> = {
   'notice.hatched': 'A new spiderling has hatched!',
   'notice.warmed': 'The egg sac was warmed.',
   'notice.eggLaid': 'Egg sac laid! The mother is guarding it.',
+  'notice.eggLaying': "The mother is heading to a safe spot to spin her egg sac there.",
   'notice.photoSaved': 'Photo saved to the album.',
   'notice.photoFailed': 'Could not save the photo: {error}',
 

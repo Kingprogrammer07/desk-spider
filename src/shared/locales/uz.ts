@@ -136,6 +136,7 @@ export const uz = {
   'notice.hatched': 'Yangi chaqaloq o‘rgimchak tuxumdan chiqdi!',
   'notice.warmed': 'Tuxum xaltasi isitildi.',
   'notice.eggLaid': 'Tuxum xaltasi qo‘yildi! Onasi uni qo‘riqlamoqda.',
+  'notice.eggLaying': "Ona o‘rgimchak tuxum uchun xavfsiz joy qidiryapti: u yerga borib, tuxum xaltasini to‘qiydi.",
   'notice.photoSaved': 'Surat albomga saqlandi.',
   'notice.photoFailed': 'Suratni saqlab bo‘lmadi: {error}',
 

@@ -7,6 +7,7 @@ import { getSpeciesSpec } from '../shared/species';
 import type {
   AppConfig,
   DesktopSnapshot,
+  EggSacRecord,
   InsectKind,
   InteractiveMode,
   PetProfile,
@@ -931,7 +932,7 @@ async function init(): Promise<void> {
     } else if (action === 'lay_egg') {
       const target = payload ? brains.get(payload) : brains.values().next().value;
       if (target) {
-        target.brain.triggerSpinEggSac();
+        target.brain.triggerSpinEggSac(world, webs);
       }
     }
   });
@@ -1213,7 +1214,9 @@ async function init(): Promise<void> {
               if (careEventAllowed(pid, 'scare', nowMs)) recordCare(pid, 'scare', 0);
             },
             onSpinEggRequest: (pid, xNorm, yNorm) => {
-              void invoke('lay_egg_sac_cmd', { petId: pid, xNorm, yNorm }).catch(() => {});
+              void invoke<[AppConfig, EggSacRecord]>('lay_egg_sac_cmd', { petId: pid, xNorm, yNorm })
+                .then(([updated]) => applyConfig(updated))
+                .catch((err: unknown) => logWarn('egg_sac_lay_failed', { error: String(err) }));
             },
             onHomeBuilt: (pid, xNorm, yNorm) => {
               say(pid, 'home_built');

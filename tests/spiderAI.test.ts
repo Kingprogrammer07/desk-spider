@@ -950,3 +950,28 @@ describe('boredom and hunting', () => {
   });
 });
 
+describe('egg sac placement', () => {
+  it('walks to her home nook and lays the sac there, not where she happened to stand', () => {
+    const spec = getSpeciesSpec('wolf');
+    const rig = new SpiderRig(spec, { x: 1200, y: 500, z: 0 }, 0);
+    const home = { x: 300, y: 200 };
+    const brain = new SpiderBrain(
+      { ...defaultPet(), species: 'wolf', stage: 'adult', level: 7, affection: 90, homeXNorm: home.x / 1707, homeYNorm: home.y / 960 },
+      spec, rig, { x: 1200, y: 500, z: 0 }, 13,
+    );
+    brain.hourOfDay = () => 14;
+    const world = new WindowWorld();
+    world.sync([], 1707, 960);
+    const webs = new WebSystem();
+    const onSpinEggRequest = vi.fn();
+    brain.triggerSpinEggSac(world, webs);
+    for (let i = 0; i < 1200 && onSpinEggRequest.mock.calls.length === 0; i++) {
+      brain.update(0.03, world, webs, { x: 1600, y: 900, vx: 0, vy: 0 }, 0, null, [], defaultConfig(), 'passive', { onSpinEggRequest });
+    }
+    expect(onSpinEggRequest).toHaveBeenCalledTimes(1);
+    const [, xNorm, yNorm] = onSpinEggRequest.mock.calls[0];
+    expect(Math.hypot(xNorm * 1707 - home.x, yNorm * 960 - home.y)).toBeLessThan(45);
+    rig.dispose();
+  });
+});
+

@@ -117,8 +117,10 @@ export function scoreActivities(c: PlannerContext): ScoredActivity[] {
     weave_web: c.canWeave
       ? Math.min(0.95, 0.72 * c.webAffinity * (0.35 + c.peckish) * (isWeavingHour(c.hour) ? 1.45 : 0.75))
       : 0,
-    go_to_web: c.distToOwnHub !== null && c.distToOwnHub > 30 ? 0.3 * c.webAffinity + 0.1 + (focused ? 0.4 : 0) : 0,
-    wait_at_hub: c.distToOwnHub !== null && c.distToOwnHub <= 30 ? 0.6 * c.webAffinity + 0.3 : 0,
+    // A web builder lives in her web: she goes back to it and waits at the hub for prey,
+    // instead of building it and then wandering off.
+    go_to_web: c.distToOwnHub !== null && c.distToOwnHub > 30 ? 1.3 * c.webAffinity + 0.1 + (focused ? 0.4 : 0) : 0,
+    wait_at_hub: c.distToOwnHub !== null && c.distToOwnHub <= 30 ? 1.8 * c.webAffinity + 0.3 : 0,
     build_home: c.needsHome && !focused ? 0.65 * (sated ? 1.4 : 0.8) : 0,
     go_home: awayFromHome ? (sated ? 0.46 : 0.18) + (focused ? 0.55 : 0) : 0,
     rest_at_home: nearHome ? (sated ? 0.72 : 0.32) + (focused ? 0.65 : 0) : 0,
@@ -138,7 +140,13 @@ export function scoreActivities(c: PlannerContext): ScoredActivity[] {
     rest: 0.25 * traitScale(t.laziness, 0.6) + c.userFocus * 0.4 + (sated ? 0.2 : 0),
     // While the user concentrates, a spider without a web or home settles at the nearest screen edge.
     retreat_to_edge: focused && c.distToOwnHub === null && homeDist === null ? 0.9 * c.userFocus : 0,
-    wander: 0.42 * traitScale(t.laziness, -0.5) * (sated ? 0.55 : 1) * (1 - 0.95 * c.userFocus),
+    wander:
+      0.42 *
+      traitScale(t.laziness, -0.5) *
+      (sated ? 0.55 : 1) *
+      (1 - 0.95 * c.userFocus) *
+      // A weaver with a web of her own seldom leaves it.
+      (c.distToOwnHub !== null ? 1 - 0.75 * c.webAffinity : 1),
   };
   return (Object.keys(scores) as Activity[])
     .map((activity) => ({ activity, score: Number.isFinite(scores[activity]) ? Math.max(0, scores[activity]) : 0 }))

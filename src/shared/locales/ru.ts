@@ -136,6 +136,7 @@ export const ru: Record<MessageKey, string> = {
   'notice.hatched': 'Вылупился новый паучонок!',
   'notice.warmed': 'Кокон согрет.',
   'notice.eggLaid': 'Кокон отложен! Мать охраняет его.',
+  'notice.eggLaying': "Мать идёт в безопасное место, чтобы сплести там кокон.",
   'notice.photoSaved': 'Фото сохранено в альбом.',
   'notice.photoFailed': 'Не удалось сохранить фото: {error}',
 

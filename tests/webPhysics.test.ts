@@ -135,10 +135,11 @@ describe('Verlet Silk Web Physics', () => {
     expect(sys.getActiveStrandCount()).toBe(before);
   });
 
-  it('builds a black-widow cobweb as a 3D tangle hung from its supports, strand by strand', () => {
+  it('builds a corner sheet web strand by strand: radials to the walls, rings between them', () => {
     const sys = new WebSystem(3);
     let seed = 7;
     const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 0xffffffff);
+    // Bottom-left corner: anchors along the floor (y 948) and the left wall (x 12).
     const anchors = [
       { x: 220, y: 948 },
       { x: 110, y: 948 },
@@ -146,19 +147,31 @@ describe('Verlet Silk Web Physics', () => {
       { x: 12, y: 838 },
       { x: 12, y: 728 },
     ];
-    const web = sys.beginTangleWeb(anchors, rand)!;
+    const web = sys.beginSheetWeb(anchors, rand)!;
     const plan = web.plannedStrands!;
-    expect(plan.length).toBeGreaterThan(9);
     expect(sys.getActiveStrandCount()).toBe(0);
 
-    // Free nodes lie inside the corner and at different depths (a tangle, not a flat orb)
-    const free = web.nodes.filter((n) => n.held);
-    expect(free).toHaveLength(9);
-    for (const n of free) {
-      expect(n.x).toBeGreaterThanOrEqual(12);
-      expect(n.y).toBeLessThanOrEqual(948);
+    // Every mooring lies on a wall, so no silk is strung in open air.
+    const moorings = web.ringNodesBySpoke.map((ring) => web.nodes[ring[ring.length - 1]]);
+    expect(moorings.length).toBeGreaterThanOrEqual(6);
+    for (const m of moorings) expect(Math.abs(m.y - 948) < 1e-6 || Math.abs(m.x - 12) < 1e-6).toBe(true);
+
+    // Rings never cross the open mouth (from the floor's far end to the wall's top).
+    const far = web.ringNodesBySpoke.findIndex((r) => web.nodes[r[r.length - 1]].x === 220);
+    const top = web.ringNodesBySpoke.findIndex((r) => web.nodes[r[r.length - 1]].y === 728);
+    const crossesMouth = plan.some(
+      ([a, b]) =>
+        (web.ringNodesBySpoke[far].includes(a) && web.ringNodesBySpoke[top].includes(b)) ||
+        (web.ringNodesBySpoke[far].includes(b) && web.ringNodesBySpoke[top].includes(a)),
+    );
+    expect(crossesMouth).toBe(false);
+
+    // Each strand starts where the last ended, or a short walk along the wall from it.
+    for (let i = 1; i < plan.length; i++) {
+      const end = web.nodes[plan[i - 1][1]];
+      const start = web.nodes[plan[i][0]];
+      expect(Math.hypot(end.x - start.x, end.y - start.y)).toBeLessThan(130);
     }
-    expect(new Set(free.map((n) => Math.round(n.z))).size).toBeGreaterThan(2);
 
     // Unlaid nodes hold still; once silk attaches they hang from it
     for (let i = 0; i < 60; i++) sys.step(0.016);
@@ -169,28 +182,6 @@ describe('Verlet Silk Web Physics', () => {
     expect(sys.layPlannedStrand(web, plan.length)).toBe(false);
     for (let i = 0; i < 120; i++) sys.step(0.016);
     for (const n of web.nodes) expect(Number.isFinite(n.x) && Number.isFinite(n.y)).toBe(true);
-    expect(sys.findCatchingWeb(web.centerX, web.centerY)).toBe(web);
-  });
-
-  it('weaves a full 320px 16-node corner cobweb with corner border cables and outer mouth spread', () => {
-    const sys = new WebSystem(3);
-    let seed = 19;
-    const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 0xffffffff);
-    const anchors = [
-      { x: 320, y: 952 },
-      { x: 180, y: 952 },
-      { x: 8, y: 952 },
-      { x: 8, y: 812 },
-      { x: 8, y: 640 },
-    ];
-    const web = sys.beginTangleWeb(anchors, rand, 16)!;
-    const plan = web.plannedStrands!;
-    expect(plan.length).toBeGreaterThanOrEqual(35);
-    expect(web.nodes.filter((n) => n.held)).toHaveLength(16);
-
-    plan.forEach((_, i) => sys.layPlannedStrand(web, i));
-    expect(web.nodes.some((n) => n.held)).toBe(false);
-    expect(Math.max(...web.nodes.filter((n) => !n.pinned).map((n) => n.x))).toBeGreaterThan(150);
     expect(sys.findCatchingWeb(web.centerX, web.centerY)).toBe(web);
   });
 
