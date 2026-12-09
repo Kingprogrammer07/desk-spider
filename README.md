@@ -13,10 +13,6 @@ Built with **Tauri v2**, **Rust (Win32 API)**, and **Three.js (WebGL2)** — off
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Creator Telegram](https://img.shields.io/badge/Creator-%40java__strong-26A5E4?logo=telegram&logoColor=white)](https://t.me/java_strong)
 
-<br/>
-
-![Desk Spider Pet — Live 3D Desktop Companion, PlayZone Boundary & Corner Webs](./docs/demo.gif)
-
 </div>
 
 ---

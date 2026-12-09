@@ -13,10 +13,6 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![Creator Telegram](https://img.shields.io/badge/Creator-%40java__strong-26A5E4?logo=telegram&logoColor=white)](https://t.me/java_strong)
 
-<br/>
-
-![Desk Spider Pet — 3D Desktop Overlay va Chegara Rejimi Demosi](./docs/demo.gif)
-
 </div>
 
 ---
