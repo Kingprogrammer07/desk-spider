@@ -125,10 +125,34 @@ pub fn update_overlay_bounds(app: &AppHandle, bounds: VirtualBounds) {
     }
 }
 
+/// Opens the Terrarium, creating its window first if needed. The window is not created
+/// at startup and is destroyed when closed (not just hidden): a hidden WebView2 window
+/// still holds its renderer process, GPU context and 3D studio (~100+ MB). Pet state
+/// lives in the backend and the overlay, so nothing is lost by closing it.
 pub fn show_control_window(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("control") {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
-    }
+    let win = match app.get_webview_window("control") {
+        Some(win) => win,
+        None => match create_control_window(app) {
+            Ok(win) => win,
+            Err(e) => {
+                eprintln!("{{\"level\":\"error\",\"event\":\"control_window_create_failed\",\"error\":{:?}}}", e.to_string());
+                return;
+            }
+        },
+    };
+    let _ = win.unminimize();
+    let _ = win.show();
+    let _ = win.set_focus();
+}
+
+fn create_control_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "control")
+        .cloned()
+        .ok_or_else(|| tauri::Error::WindowNotFound)?;
+    tauri::WebviewWindowBuilder::from_config(app, &config)?.build()
 }

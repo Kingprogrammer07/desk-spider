@@ -14,6 +14,7 @@
     "windows": [
       {
         "label": "control",
+        "create": false,
         "title": "Desk Spider Pet — Terrarium",
         "url": "control.html",
         "width": 1060,

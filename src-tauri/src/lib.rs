@@ -12,7 +12,7 @@ pub mod win32_tracker;
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -628,17 +628,10 @@ pub fn run() {
             let handle = app.handle();
 
             // Intercept close on Control Panel so closing it keeps Desk Spider alive in Tray
-            if let Some(ctl) = handle.get_webview_window("control") {
-                let ctl_clone = ctl.clone();
-                ctl.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        let _ = ctl_clone.hide();
-                    }
-                });
-                if first_run {
-                    let _ = ctl.show();
-                }
+            // The Terrarium window is created on demand and freed when closed (see
+            // show_control_window); the app keeps living in the tray with the overlay.
+            if first_run {
+                show_control_window(handle);
             }
 
             let primary_scale = handle
